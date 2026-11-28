@@ -415,7 +415,7 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase
                         var detail = await context.Platform.Work.ReadBoardAsync(board.Id, planningToken);
                         // A pending decision is work to track, not evidence that no work remains.
                         // The execution callback still enforces the planning-decision gate.
-                        var candidateExists = PendingSprintCandidates(detail.Items, sprints).Any(HasStaffedExecution);
+                        var candidateExists = PendingSprintCandidates(detail.Items, sprints).Count > 0;
                         if (candidateExists)
                         {
                             var nextSequence = PlanningSprintSequence(sprints);
@@ -1004,24 +1004,10 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase
         {
             var advance = await AdvanceProgressivePlanningAsync(boardId, roster, cycle, memberDigests, technicalDirector,
                 technicalSession, technicalArtifact!, technicalProposal, priorCycle.Progressive, context, cancellationToken,
-                async (progress, choices, board, plans, sprints, draft) =>
-                {
-                    var review = await ReviewAdaptivePlanAsync(cycle, roster, progress, choices, board, plans, sprints,
-                        ReadProgressiveEvidence(technicalArtifact!)!, handoff, context, cancellationToken, ownership, draft, outlineConstraints: technicalProposal.TechnicalConstraints);
-                    if (draft is not null && review.KeepDraft && review.Story == draft.Story.ProposalKey &&
-                        review.Disposition is not ("wait" or "refine"))
-                    {
-                        // A returned brief identifies the actual vacancy. Make the governed request while the draft
-                        // is visible. The existing post-publication staffing commitment also reconciles this need.
-                        try { await ProposeCoverageAsync(workstreamId, boardId, roster, draft.Tasks.Select(AuthorRequirement).ToList(),
-                            context, cancellationToken, handoff.RevisionDigest, assessmentReason: "Staff the reviewed increment: " + draft.Story.Title); }
-                        catch (PlatformCapabilityException error)
-                        {
-                            await context.ReportProgressAsync(new { staffing = "pending", draft.SessionId, reason = error.Message }, cancellationToken);
-                        }
-                    }
-                    return review;
-                }, ownership);
+                (progress, choices, board, plans, sprints, draft) =>
+                    ReviewAdaptivePlanAsync(cycle, roster, progress, choices, board, plans, sprints,
+                        ReadProgressiveEvidence(technicalArtifact!)!, handoff, context, cancellationToken, ownership, draft,
+                        outlineConstraints: technicalProposal.TechnicalConstraints), ownership);
             priorCycle = priorCycle with { Progressive = advance.Progress, UpdatedAt = DateTimeOffset.UtcNow };
             if (advance.Session is null)
                 await PersistPlanningCycleAsync(context.Platform, operatingState, priorCycle, cancellationToken);
@@ -1123,12 +1109,10 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase
                 source with { WorkItemId = gap.Id, SourceFingerprint = reconciledDigest },
                 context, cancellationToken);
         }
-        await ProposeCoverageAsync(workstreamId, boardId, roster,
-            unassigned.SelectMany(MissingDelegations).Where(d => d.StageKey == "specialist-execution").ToList(), context, cancellationToken);
         await EnsureDraftSprintAsync(boardId, reconciledDigest, context, cancellationToken);
         await PopulateDraftScopeAsync(boardId, context, cancellationToken);
         if (currentBoard.Items.Any(x => x.ExecutionMode == WorkItemExecutionModes.Executable &&
-                HasStaffedExecution(x) && CanPrepareWithPlanningDecisions(x, priorCycle)))
+                x.Status is not ("Completed" or "Done" or "Cancelled") && CanPrepareWithPlanningDecisions(x, priorCycle)))
         {
             var estimationSprints = await context.Platform.Work.ListSprintsAsync(boardId, cancellationToken);
             var estimation = await EnsureCommitmentAsync(
@@ -1189,7 +1173,8 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase
         var board = await context.Platform.Work.ReadBoardAsync(boardId, cancellationToken);
         IReadOnlySet<Guid> authorizedCorrections=source.WorkItemId.HasValue
             ? await ReadAuthorizedCorrectiveItemsAsync(workstreamId,context,cancellationToken) : new HashSet<Guid>();
-        var pendingCandidates = PendingSprintCandidates(board.Items, planningSprints,authorizedCorrections);
+        var plannedSprint = PlannedSprint(planningSprints);
+        var pendingCandidates = PendingSprintCandidates(board.Items, planningSprints, authorizedCorrections);
         currentCycle = await ReadScopedPlanningGatesAsync(currentCycle, planningState.Payload, board, context, cancellationToken);
         var candidates = pendingCandidates.Where(x =>
                 CanPrepareWithPlanningDecisions(x, currentCycle))
@@ -1202,15 +1187,12 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase
                 ? acceptedHandoff.RevisionDigest : string.Empty;
             return EmptySprintCandidateScope(pendingCandidates, currentCycle, decisions, digest, roster.LeadDisplayName);
         }
-        var neededAuthors = candidates.SelectMany(MissingDelegations).Where(d => d.StageKey == "specialist-execution").ToList();
+        var gapsBeforeEstimation = candidates.SelectMany(ticket => MissingDelegations(ticket)
+            .Select(requirement => requirement with { Rationale = $"{ticket.Identifier ?? ticket.Title}: {requirement.Rationale}" })).ToArray();
         candidates = EligibleCandidateScope(candidates, board.Items, estimationOnly: true).ToList();
         if (candidates.Count == 0)
-        {
-            var staffing = await ProposeCoverageAsync(workstreamId, boardId, roster, neededAuthors, context, cancellationToken);
-            return PersonalTodoResult.WaitingUntil(DateTimeOffset.UtcNow.Add(CoordinationReviewDelay),
-                $"The draft awaits accountable owners or a dependency-consistent alternative. {staffing?.Status} {staffing?.DecisionComment}",
-                null, neededAuthors.Count > 0 ? RosterWait(teamId, roster) : null);
-        }
+            return await WaitForSprintStaffingAsync(workstreamId, boardId, teamId, plannedSprint, roster,
+                gapsBeforeEstimation, context, cancellationToken);
 
         var planningDigest = source.SourceFingerprint;
         var capacityDirection = await ReadCapacityDirectionAsync(item, workstreamId, boardId, planningDigest, context, cancellationToken);
@@ -1402,13 +1384,8 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase
                     planningState.Payload, JsonSerializer.SerializeToElement(new { candidates = candidates.Select(c => new { c.Id, c.Title, c.EstimatePoints }),
                         assignedAgents = roleProposals.Select(p => new { p.Author, p.Proposal.Assumptions, p.Proposal.Blockers,
                             sourceSession = p.Session?.Id, sourceDigest = p.Evidence.Digest }) }), context, cancellationToken);
-            // A named manager must become available; adding another manager cannot fill that identity.
-            var request = await ProposeCoverageAsync(workstreamId, boardId, actual, gaps.Where(g => g.RequiredRoleKey != "manager").ToArray(),
-                context, cancellationToken);
-            var gapText = string.Join(" ", gaps.Select(g => g.Rationale).Distinct());
-            return PersonalTodoResult.WaitingUntil(DateTimeOffset.UtcNow.Add(CoordinationReviewDelay),
-                $"Sprint staffing: {gapText} {request?.Status} {request?.DecisionComment} Recheck the actual roster or revise draft scope.",
-                null, RosterWait(teamId, actual));
+            return await WaitForSprintStaffingAsync(workstreamId, boardId, teamId, plannedSprint, actual,
+                gaps.Concat(gapsBeforeEstimation).ToArray(), context, cancellationToken);
         }
         var structuralIssues=WorkPlanningReadiness.Validate(selectedCandidates);
         if(structuralIssues.Count>0)

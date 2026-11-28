@@ -1,6 +1,6 @@
-# Producer 6.23.22
+# Producer 6.23.23
 
-Gabriel tracks evidence needed to resolve future planning concerns and links the responsible work. [Release notes](releases/6.23.22.md)
+Gabriel requests staffing from selected sprint tickets and follows through on returned staffing reviews. [Release notes](releases/6.23.23.md)
 
 ## Producer 6.23.16
 

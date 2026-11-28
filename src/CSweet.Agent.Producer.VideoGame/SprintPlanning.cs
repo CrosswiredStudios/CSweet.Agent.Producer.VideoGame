@@ -81,8 +81,37 @@ public sealed partial class SpecialistAgent
         $"{EstimationCommitmentPrefix}{board:N}:{digest}:{sequence}:sprint-v5";
 
     internal static IReadOnlyList<WorkItem> PendingSprintCandidates(IReadOnlyList<WorkItem> items, IReadOnlyList<WorkSprint> sprints,
-        IReadOnlySet<Guid>? authorizedCorrections=null) =>
-        items.Where(item => IsSprintCandidate(item, sprints,authorizedCorrections)).ToArray();
+        IReadOnlySet<Guid>? authorizedCorrections = null)
+    {
+        var sprint = PlannedSprint(sprints);
+        var candidates = items.Where(item => IsSprintCandidate(item, sprints, authorizedCorrections) &&
+            (item.SprintId is null || item.SprintId == sprint?.Id)).ToArray();
+        if (sprint is null) return candidates;
+        var selected = candidates.Where(item => item.SprintId == sprint.Id).ToArray();
+        return selected.Length > 0 ? selected : candidates;
+    }
+
+    private static async Task<PersonalTodoResult> WaitForSprintStaffingAsync(Guid project, Guid board, Guid team,
+        WorkSprint? sprint, AgentTeamContext roster, IReadOnlyList<WorkTechnicalDelegationRecommendation> gaps,
+        AgentRuntimeContext context, CancellationToken token)
+    {
+        var vacancies = gaps.Where(gap => gap.RequiredRoleKey != "manager").ToArray();
+        var scope = sprint is null ? "Selected sprint work" : $"{sprint.Name} ({sprint.Id:D})";
+        var review = await ProposeCoverageAsync(project, board, roster, vacancies, context, token, sprintScope: scope);
+        var details = string.Join(" ", gaps.Select(gap => gap.Rationale).Distinct());
+        var due = DateTimeOffset.UtcNow.Add(CoordinationReviewDelay);
+        if (review is { Status: "Pending" })
+            return PersonalTodoResult.WaitingUntil(due,
+                $"Sprint staffing awaits the manager's review of request {review.Id:D}. {details}",
+                review.ManagerOrganizationUserId, StaffingReviews.Dependency(review));
+        if (StaffingReviews.NeedsRevision(review))
+            return PersonalTodoResult.WaitingUntil(due,
+                $"Sprint staffing review {review!.Id:D} needs a change from the Producer or manager. {review.DecisionComment} {details}",
+                review.ManagerOrganizationUserId);
+        return PersonalTodoResult.WaitingUntil(due,
+            $"The draft awaits accountable owners or a dependency-consistent alternative. {details}",
+            null, gaps.Count > 0 ? RosterWait(team, roster) : null);
+    }
 
     internal static PersonalTodoResult EmptySprintCandidateScope(IReadOnlyList<WorkItem> pending,
         ProducerPlanningCycleState cycle, IReadOnlyList<DecisionRecord> decisions,

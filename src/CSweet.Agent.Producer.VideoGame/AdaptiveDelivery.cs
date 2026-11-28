@@ -73,7 +73,8 @@ public sealed partial class SpecialistAgent
 
     private static async Task<ResourceChangeRequestResponse?> ProposeCoverageAsync(Guid workstreamId, Guid? boardId, AgentTeamContext roster,
         IReadOnlyList<WorkTechnicalDelegationRecommendation> requirements, AgentRuntimeContext context, CancellationToken token, string? acceptedBriefDigest = null, Guid? correctionOf = null, string? assessmentReason = null,
-        bool reconcileCorrection = false, IReadOnlyDictionary<string, StaffingWorkDescription>? descriptions = null)
+        bool reconcileCorrection = false, IReadOnlyDictionary<string, StaffingWorkDescription>? descriptions = null,
+        string? sprintScope = null)
     {
         var missing = requirements.Where(r => RoleTaxonomy.SelectAssignment(roster.Members,
                 new WorkAssignmentRequirements(r.RequiredRoleKey, r.RequiredSpecializationKeys,
@@ -83,17 +84,21 @@ public sealed partial class SpecialistAgent
         if (!Guid.TryParse(context.Identity?.EmployeeId, out var producerId) ||
             !Guid.TryParse(context.Identity?.ManagerEmployeeId, out var directorId))
             throw new InvalidOperationException("Staffing proposals require an accountable Producer and manager.");
+        var teamId = Guid.Parse(roster.TeamId);
         var current = await context.Platform.ReadResourceChangeContextAsync(token);
         var requests = current.Requests
-            .Where(x => x.TeamId == Guid.Parse(roster.TeamId)).OrderByDescending(x => x.CreatedAt).ToList();
+            .Where(x => x.TeamId == teamId).OrderByDescending(x => x.CreatedAt).ToList();
+        var latest = sprintScope is null ? null : StaffingReviews.Latest(requests, producerId, directorId, teamId, workstreamId);
         var approved = requests.FirstOrDefault(x => x.Status == "Approved");
         var correction = current.Corrections.SingleOrDefault(x => x.SourceRequestId == approved?.Id && x.RequesterOrganizationUserId == producerId &&
             x.TeamId == Guid.Parse(roster.TeamId) && x.WorkstreamId == workstreamId && x.Status == "Pending");
         if (requests.FirstOrDefault(x => x.RequesterOrganizationUserId == producerId && x.ManagerOrganizationUserId == directorId &&
             x.WorkstreamId == workstreamId && x.Status == "Pending") is { } pending)
-            return pending.WorkstreamId == workstreamId && pending.CorrectionId == correction?.Id && missing.All(g => pending.Roles.Any(r => r.RoleKey == g.Key)) ? pending : null;
+            return sprintScope is not null || pending.CorrectionId == correction?.Id && missing.All(g => pending.Roles.Any(r => r.RoleKey == g.Key))
+                ? pending : null;
         if (missing.Count == 0 && correction is null) return null;
         var roles = CorrectedBaseRoles(approved?.Roles ?? [], correction, roster).ToList();
+        var additions = new List<ResourceChangeRole>();
         var proposed = correction is not null;
         foreach (var group in missing)
         {
@@ -108,8 +113,10 @@ public sealed partial class SpecialistAgent
                 TeamId = Guid.Parse(roster.TeamId), RoleCategoryKey = RoleTaxonomy.CoreRoleKey(group.Key),
                 PreferredSpecializationKeys = group.SelectMany(x => x.RequiredSpecializationKeys.Concat(x.PreferredSpecializationKeys)).Distinct().ToList()
             };
-            roles.Add(descriptions?.TryGetValue(group.Key, out var description) == true
-                ? description.Apply(role, producerId, directorId) : role);
+            role = descriptions?.TryGetValue(group.Key, out var description) == true
+                ? description.Apply(role, producerId, directorId) : role;
+            roles.Add(role);
+            additions.Add(role);
             proposed = true;
         }
         if (!proposed) return approved;
@@ -117,9 +124,24 @@ public sealed partial class SpecialistAgent
             ? (await context.Platform.Work.ReadFlowMetricsAsync(new ReadWorkFlowMetricsRequest(boardId.Value)
                 { WorkstreamId = workstreamId, TeamId = Guid.Parse(roster.TeamId) }, token)).SourceRevision
             : acceptedBriefDigest ?? throw new InvalidOperationException("Initial staffing requires the exact accepted production brief.");
+        if (sprintScope is not null && boardId.HasValue && correction is null && StaffingReviews.NeedsRevision(latest) &&
+            latest!.Evidence.Any(e => e.Kind == "scope-capability-gap") &&
+            latest.Deltas.Any(d => additions.Any(role => role.RoleKey == d.Role.RoleKey)))
+        {
+            var returnedRoles = latest.Deltas.Select(d => d.Role.RoleKey).ToHashSet(StringComparer.Ordinal);
+            var sameRoles = returnedRoles.SetEquals(additions.Select(r => r.RoleKey));
+            // An unchanged request needs direction. A newer metrics revision can answer
+            // a request for revision, while a rejection needs a change to the requested coverage.
+            if (sameRoles && (latest.Status == "Rejected" ||
+                latest.Evidence.Any(e => e.Kind == "scope-capability-gap" && e.SourceRevision == evidenceRevision)))
+                return latest;
+            correctionOf = latest.Id;
+        }
         var fingerprint = ProducerPolicyFingerprint.Digest(JsonSerializer.Serialize(new
             { workstreamId, roster.Revision, roles, evidenceRevision,
                 correction = correction is null ? null : new { correction.Id, correction.Revision, correction.SourceRequestId } }));
+        if (sprintScope is not null)
+            fingerprint = ProducerPolicyFingerprint.Digest($"{fingerprint}:sprint:{sprintScope}");
         if (correctionOf.HasValue)
             fingerprint = ProducerPolicyFingerprint.Digest($"{fingerprint}:reconsider:{correctionOf:N}");
         // The resource-change request publishes a durable event to the Director.
@@ -129,7 +151,9 @@ public sealed partial class SpecialistAgent
             new CreateCommunicationChat(null, "Private direct conversation.", true, true, [directorId]), token);
         var proposal = new ResourceChangeProposalRequest(chat.Id, Guid.Empty,
             "Deliver the accepted game scope with the smallest team that covers its work.",
-            assessmentReason ?? "Add one installation per uncovered capability. Retain the approved team; do not pre-hire unused disciplines.",
+            assessmentReason ?? (sprintScope is null
+                ? "Add one installation per uncovered capability. Retain the approved team; do not pre-hire unused disciplines."
+                : $"Staff {sprintScope} from its current tickets and their declared capability gaps."),
             roster.Revision, roles, ["Initial coverage is based on accepted scope, not historical velocity."],
             ["Hiring and spending require their separate approvals.", "Execution retains ticket-level eligibility and readiness gates."],
             approved?.Id, $"producer-coverage:{fingerprint}")
@@ -137,14 +161,15 @@ public sealed partial class SpecialistAgent
             RevisesRequestId = correctionOf,
             TeamId = Guid.Parse(roster.TeamId), WorkstreamId = workstreamId, ExpectedTeamRevision = roster.Revision,
             CorrectionId = correction?.Id,
-            Evidence = [new ResourceChangeEvidence("scope-capability-gap", evidenceRevision,
-                $"Accepted brief {acceptedBriefDigest ?? "linked through board planning"}; board {boardId?.ToString("D") ?? "deferred until technical leadership is hired"}; missing roles: {string.Join(", ", missing.Select(x => x.Key))}."),
+            Evidence = [new ResourceChangeEvidence("scope-capability-gap", evidenceRevision, sprintScope is null
+                ? $"Accepted brief {acceptedBriefDigest ?? "linked through board planning"}; board {boardId?.ToString("D") ?? "deferred until technical leadership is hired"}; missing roles: {string.Join(", ", missing.Select(x => x.Key))}."
+                : $"{sprintScope} on board {boardId:D}. " + string.Join(" ", additions.Select(r => $"{r.RoleKey}: {r.Purpose}"))),
                 .. correction is null ? Array.Empty<ResourceChangeEvidence>() :
                     [new ResourceChangeEvidence("staffing-correction", $"{correction.Id:N}:{correction.Revision}", correction.Reason)]],
             AlternativesConsidered = ["Reuse qualified team installations.", "Sequence work before adding parallel capacity.", "Defer optional specialist work."],
             ExpectedEffect = "Unblock the named planning or backlog responsibilities; continue all independently ready work."
         };
-        if (correction is not null)
+        if (correction is not null || sprintScope is not null)
             return await context.Platform.ProposeResourceChangeAsync(proposal, token);
         return await SubmitCoverageAsync(proposal, boardId, context.Platform.ProposeResourceChangeAsync, token,
             boardId is { } evidenceBoard ? async ct => (await context.Platform.Work.ReadFlowMetricsAsync(
