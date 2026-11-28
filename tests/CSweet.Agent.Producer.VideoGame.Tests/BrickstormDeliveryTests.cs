@@ -5,7 +5,7 @@ using CSweet.WorkManagement.Contracts;
 
 namespace CSweet.Agent.Producer.VideoGame.Tests;
 
-public sealed class BrickstormDeliveryTests
+public sealed partial class BrickstormDeliveryTests
 {
     [Theory, Trait("Category", "AgentHarness")]
     [InlineData("current", true)]
@@ -231,6 +231,13 @@ public sealed class BrickstormDeliveryTests
             if (Card.Wait is null || now < Card.Wait.NextReviewAt) return false;
             Card = Card with { Revision = Card.Revision + 1, Status = PersonalTodoStatuses.Ready, Wait = null };
             return true;
+        }
+
+        public bool ReleaseDependency(string kind, Guid resourceId, string version)
+        {
+            if (Card.Wait?.Dependency is not { } dependency || dependency.Kind != kind ||
+                dependency.ResourceId != resourceId || dependency.ObservedVersion == version) return false;
+            return MakeReadyIfDue(Card.Wait.NextReviewAt);
         }
     }
 }

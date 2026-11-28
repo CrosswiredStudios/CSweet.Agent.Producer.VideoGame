@@ -1,0 +1,212 @@
+using System.Text.Json;
+using CSweet.Agent.SDK;
+using CSweet.Agent.Testing;
+using CSweet.WorkManagement.Contracts;
+
+namespace CSweet.Agent.Producer.VideoGame.Tests;
+
+public sealed partial class BrickstormDeliveryTests
+{
+    [Theory, Trait("Category", "AgentHarness")]
+    [InlineData("pending-and-returned", true)]
+    [InlineData("already-returned", true)]
+    [InlineData("unrelated-newer-return", true)]
+    [InlineData("already-returned", false)]
+    public async Task Selected_sprint_tickets_drive_staffing_revision_and_wake_once(string scenario, bool needsQa)
+    {
+        var fixture = new SprintStaffingFixture(needsQa);
+        var queue = new PlanningCard(fixture.Card, fixture.Runtime);
+        var wake = new PersonalTodoAvailableEvent(fixture.Owner, fixture.Card.BoardId, fixture.Card.Id);
+        var returned = fixture.AddReview("game-engineer",
+            scenario == "pending-and-returned" ? "Pending" : "RevisionRequested");
+        if (scenario == "unrelated-newer-return") fixture.AddReview("game-designer", "RevisionRequested");
+
+        async Task Deliver(Guid deliveryId)
+        {
+            var host = new AgentTestHost(new SpecialistAgent(), fixture.Runtime, fixture.Identity, fixture.Business.ToString());
+            var result = await host.DeliverEventAsync(PersonalTodoEvents.Available, wake, deliveryId);
+            Assert.True(result.Succeeded, result.Error);
+        }
+
+        if (scenario == "pending-and-returned")
+        {
+            var first = Guid.NewGuid();
+            await Deliver(first);
+            Assert.Equal(StaffingReviews.Dependency(returned), queue.Card.Wait?.Dependency);
+            Assert.Empty(fixture.Proposals);
+            Assert.False(queue.ReleaseDependency(PersonalTodoDependencyKinds.ResourceChange, Guid.NewGuid(), "RevisionRequested"));
+            returned = fixture.Decide(returned, "RevisionRequested");
+            Assert.True(queue.ReleaseDependency(PersonalTodoDependencyKinds.ResourceChange, returned.Id, returned.Status));
+            Assert.False(queue.ReleaseDependency(PersonalTodoDependencyKinds.ResourceChange, returned.Id, returned.Status));
+        }
+
+        var pickup = Guid.NewGuid();
+        await Deliver(pickup);
+        var proposal = Assert.Single(fixture.Proposals);
+        var replacement = fixture.Reviews.Last();
+        Assert.Equal(scenario == "unrelated-newer-return" ? (Guid?)null : returned.Id, proposal.RevisesRequestId);
+        Assert.Equal(fixture.Baseline.Id, proposal.SupersedesRequestId);
+        Assert.Equal(fixture.Project, proposal.WorkstreamId);
+        Assert.Equal(fixture.Team, proposal.TeamId);
+        Assert.Equal(needsQa ? ["game-engineer", "game-quality-assurance"] : new[] { "game-engineer" },
+            replacement.Deltas.Select(d => d.Role.RoleKey).Order(StringComparer.Ordinal));
+        var evidence = Assert.Single(proposal.Evidence);
+        Assert.Equal(SprintStaffingFixture.CurrentRevision, evidence.SourceRevision);
+        Assert.Contains(fixture.Sprint.Id.ToString("D"), evidence.Summary);
+        Assert.Contains("BRICK-11", evidence.Summary);
+        if (needsQa) Assert.Contains("BRICK-15", evidence.Summary);
+        Assert.DoesNotContain("BRICK-99", evidence.Summary);
+        Assert.Equal(StaffingReviews.Dependency(replacement), queue.Card.Wait?.Dependency);
+        await Deliver(pickup);
+        Assert.Single(fixture.Proposals);
+
+        // A second return with identical evidence and requested coverage needs direction.
+        // It must not open a duplicate application for the same work.
+        if (scenario == "unrelated-newer-return")
+        {
+            replacement = fixture.Decide(replacement, "RevisionRequested");
+            Assert.True(queue.ReleaseDependency(PersonalTodoDependencyKinds.ResourceChange, replacement.Id, replacement.Status));
+            await Deliver(Guid.NewGuid());
+            Assert.Contains(replacement.Id.ToString("D"), queue.Card.Wait?.Reason);
+            Assert.Single(fixture.Proposals);
+            return;
+        }
+
+        var approved = fixture.Decide(replacement, "Approved");
+        Assert.True(queue.ReleaseDependency(PersonalTodoDependencyKinds.ResourceChange, approved.Id, approved.Status));
+        var approvedWake = Guid.NewGuid();
+        await Deliver(approvedWake);
+        await Deliver(approvedWake);
+        Assert.Single(fixture.Proposals);
+        Assert.Equal(new PersonalTodoDependency(WorkforceEvents.Changed, fixture.Team, "4"), queue.Card.Wait?.Dependency);
+    }
+
+    private sealed class SprintStaffingFixture
+    {
+        private const string ReturnedMessage = "Refresh the proposal with the current trusted flow-metrics source revision.";
+        private const string PreviousRevision = "9a4a7fb13c36ea6e5eef0b639bd7199124563828e58c09db9dc741c460fd111a";
+        public const string CurrentRevision = "7bd88040dc95c57605be66a1d9db51bcc35afe8df16bc6d48fd61ac0055ec568";
+
+        public readonly Guid Owner = Guid.NewGuid();
+        public readonly Guid Project = Guid.NewGuid();
+        public readonly Guid Team = Guid.NewGuid();
+        public readonly Guid Business = Guid.NewGuid();
+        private readonly Guid _manager = Guid.NewGuid();
+        private readonly Guid _installation = Guid.NewGuid();
+        private readonly DateTimeOffset _created = DateTimeOffset.UtcNow.AddHours(-1);
+        private readonly Guid _chat = Guid.NewGuid();
+        public WorkSprint Sprint { get; }
+        public PersonalTodoItem Card { get; }
+        public AgentIdentity Identity => new(Owner.ToString(), "Gabriel", null, "Producer", null, [], null, _manager.ToString(), "Marcus");
+        public AgentTestRuntime Runtime { get; } = new();
+        public List<ResourceChangeRequestResponse> Reviews { get; } = [];
+        public List<ResourceChangeProposalRequest> Proposals { get; } = [];
+        public ResourceChangeRequestResponse Baseline { get; }
+
+        public SprintStaffingFixture(bool needsQa)
+        {
+            const string digest = "accepted-increment";
+            var boardId = Guid.NewGuid();
+            Sprint = new(Guid.NewGuid(), boardId, "Production Sprint 1", "First increment", "Planned",
+                null, null, null, null, null, 0, 0, 0, 0, 1) { Sequence = 1 };
+            var board = new WorkBoardSummary(boardId, "BRICK", "Brickstorm", false, false, 1, [])
+                { TeamId = Team, WorkstreamId = Project, ManagerOrganizationUserId = Owner };
+            var development = Ticket("BRICK-11", "Produce the initial Chromium build", "game-engineer", Sprint.Id);
+            var qa = Ticket("BRICK-15", "Run the independent Chromium verification", "game-quality-assurance", Sprint.Id, development.Id);
+            var later = Ticket("BRICK-99", "Design a later level", "game-designer", null);
+            WorkItem[] items = needsQa ? [development, qa, later] : [development, later];
+            WorkItem Ticket(string label, string title, string role, Guid? sprintId, params Guid[] dependsOn) =>
+                new(Guid.NewGuid(), boardId, null, sprintId, "Task", title, title, "Ready", "High", null, 0, 1, null)
+                {
+                    Identifier = label, ExecutionMode = WorkItemExecutionModes.Executable,
+                    ProposalProvenance = new(Guid.NewGuid(), digest, label),
+                    Planning = new([title], ["Record the result"]) { DependencyItemIds = dependsOn,
+                        DelegationRecommendations = [new("specialist-execution", role, ["work.execution.run"], null, true, title)] }
+                };
+            Card = JsonSerializer.Deserialize<PersonalTodoItem>("{}")! with
+            {
+                Id = Guid.NewGuid(), BoardId = Guid.NewGuid(), OwnerOrganizationUserId = Owner, Revision = 1, Status = PersonalTodoStatuses.Ready,
+                CorrelationId = SpecialistAgent.SprintEstimationCorrelation(boardId, digest, 1),
+                WorkContext = new(Project, Team, boardId, SourceFingerprint: digest)
+            };
+            var cycle = new ProducerPlanningCycleState(Project, boardId, Team, "brief", null, null, null,
+                null, digest, digest, _created) { AdaptivePlanning = true };
+            var state = JsonSerializer.Deserialize<AgentOperatingStateResponse>("{}")! with
+            {
+                Payload = JsonSerializer.SerializeToElement(new ProducerOperatingState
+                    { PlanningCycles = new Dictionary<Guid, ProducerPlanningCycleState> { [Project] = cycle } })
+            };
+            var roster = new AgentTeamContext(Team.ToString(), "games", "Games", 4, _manager.ToString(), "Marcus", [], [], 0, false);
+            Baseline = Review("Approved", [Role("game-producer")], []) with
+                { RequesterOrganizationUserId = _manager, WorkstreamId = null };
+            Reviews.Add(Baseline);
+            Runtime.RegisterCapability<AgentOperatingStateReadRequest, AgentOperatingStateReadResponse>(
+                    PlatformCapabilities.AgentOperatingStateRead, (_, _) => Task.FromResult(new AgentOperatingStateReadResponse(state)))
+                .RegisterCapability<ReadWorkstreamRequest, WorkstreamDetail>(PlatformCapabilities.WorkstreamRead,
+                    (_, _) => Task.FromResult(JsonSerializer.Deserialize<WorkstreamDetail>("{}")! with { Id = Project }))
+                .RegisterCapability<WorkBoardReference, WorkBoardDetail>(WorkItemCapabilities.Read,
+                    (_, _) => Task.FromResult(new WorkBoardDetail(board, [], items)))
+                .RegisterCapability<WorkBoardReference, IReadOnlyList<WorkSprint>>(WorkSprintCapabilities.Read,
+                    (_, _) => Task.FromResult<IReadOnlyList<WorkSprint>>([Sprint]))
+                .RegisterCapability<TeamRosterV2Request, TeamRosterV2Response>(PlatformCapabilities.TeamRosterReadV2,
+                    (_, _) => Task.FromResult(new TeamRosterV2Response(roster, Project)))
+                .RegisterCapability<ResourceChangeReadRequest, ResourceChangeReadResponse>(PlatformCapabilities.ResourceChangeRead,
+                    (_, _) => Task.FromResult(new ResourceChangeReadResponse(Reviews.ToArray())))
+                .RegisterCapability<ReadWorkFlowMetricsRequest, WorkFlowMetricsReport>(WorkFlowMetricCapabilities.Read,
+                    (request, _) =>
+                    {
+                        Assert.Equal(boardId, request.BoardId);
+                        Assert.Equal(Team, request.TeamId);
+                        Assert.Equal(Project, request.WorkstreamId);
+                        return Task.FromResult(JsonSerializer.Deserialize<WorkFlowMetricsReport>("{}")! with { SourceRevision = CurrentRevision });
+                    })
+                .RegisterCapability<CreateCommunicationChat, object>(CommunicationCapabilities.ChatCreate,
+                    (_, _) => Task.FromResult<object>(new { chat = new { id = _chat } }))
+                .RegisterCapability<ResourceChangeProposalRequest, ResourceChangeRequestResponse>(PlatformCapabilities.ResourceChangePropose,
+                    (request, _) => Task.FromResult(Accept(request)));
+        }
+
+        public ResourceChangeRequestResponse AddReview(string roleKey, string status)
+        {
+            var role = Role(roleKey);
+            var review = Review(status, [.. Baseline.Roles, role], [new("Add", role, null)]);
+            Reviews.Add(review);
+            return review;
+        }
+
+        public ResourceChangeRequestResponse Decide(ResourceChangeRequestResponse review, string status)
+        {
+            var decided = review with { Status = status, DecidedAt = DateTimeOffset.UtcNow,
+                DecisionComment = status == "RevisionRequested" ? ReturnedMessage : null };
+            return Reviews[Reviews.FindIndex(r => r.Id == review.Id)] = decided;
+        }
+
+        private ResourceChangeRequestResponse Accept(ResourceChangeProposalRequest request)
+        {
+            var deltas = request.Roles.Where(r => Baseline.Roles.All(b => b.RoleKey != r.RoleKey))
+                .Select(r => new ResourceChangeRoleDelta("Add", r, null)).ToArray();
+            if (request.RevisesRequestId is Guid revises) Assert.Equal(Reviews.Last().Id, revises);
+            var proposal = Review("Pending", request.Roles, deltas) with
+            {
+                RevisesRequestId = request.RevisesRequestId, SupersedesRequestId = request.SupersedesRequestId,
+                Evidence = request.Evidence
+            };
+            Proposals.Add(request);
+            Reviews.Add(proposal);
+            return proposal;
+        }
+
+        private ResourceChangeRequestResponse Review(string status, IReadOnlyList<ResourceChangeRole> roles,
+            IReadOnlyList<ResourceChangeRoleDelta> deltas) =>
+            new(Guid.NewGuid(), Business, Owner, _installation, _manager, _chat, Guid.Empty, "Develop the game",
+                "Staff the accepted increment", 4, roles, deltas, [], [], null, status, "Delivered",
+                status == "RevisionRequested" ? ReturnedMessage : null, _created.AddMinutes(Reviews.Count), null)
+            {
+                TeamId = Team, WorkstreamId = Project,
+                Evidence = [new("scope-capability-gap", PreviousRevision, "First delivery capability gap.")]
+            };
+
+        private ResourceChangeRole Role(string key) => new(key, "games", key, "Delivery", 1, 3, "Next increment",
+            ["work.execution.run"], false, Owner, null);
+    }
+}
