@@ -49,7 +49,7 @@ public sealed partial class SpecialistAgent
             Value("checkpoint") is not { Length: 40 or 64 } checkpoint || !checkpoint.All(Uri.IsHexDigit)) return null;
         var name = Value("command");
         // Labels are evidence only and must match the interrupted operation.
-        var command = name is { Length: > 0 and <= 180 } && name.All(c => char.IsAsciiLetterOrDigit(c) || " ./_-".Contains(c)) &&
+        var command = name is { Length: > 0 and <= 180 } && name.All(c => char.IsAsciiLetterOrDigit(c) || " ./_:-".Contains(c)) &&
             Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(name)))
                 .Equals(operation, StringComparison.OrdinalIgnoreCase) ? name : operation;
         return new(boardId, executionId, stage.Id, $"producer-command-repair:{stage.Id:N}:{stage.AssignmentRevision}:{operation}",
