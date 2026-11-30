@@ -74,8 +74,15 @@ public sealed partial class SpecialistAgent
                         var committed = sprintsForPlan.Where(s => s.Status == "Active" || s.Status == "Planned" && s.CapacityPoints > 0)
                             .Select(s => s.Id).ToHashSet();
                         if (pinned.Length == 0 && committed.Count == 0) return null;
+                        var demoJournal = pinned.Length == 0
+                            ? (await context.Platform.ReadOperatingStateAsync<DemoJournal>(DemoKey(project), token))?.Payload : null;
+                        var demoTasks = (demoJournal?.Feedback ?? []).Where(f => f.BoardId == board.Id && f.Assessment.FollowUp != null &&
+                            !demoJournal!.Feedback.Any(next => next.ReplacesMessageId == f.MessageId))
+                            .Select(f => $"demo-improvement:{f.MessageId:N}").ToHashSet();
+                        var demoStories = detail.Items.Where(t => t.SprintId is Guid sprint && committed.Contains(sprint) && t.Status != "Cancelled" &&
+                            t.ProposalProvenance is { } source && demoTasks.Contains(source.ProposalItemKey)).Select(t => t.ParentItemId).ToHashSet();
                         var ids = pinned.Length == 1 ? StoryScopeIds(pinned[0]).ToArray() : detail.Items.Where(s =>
-                            s.Kind == "Story" && s.ProposalProvenance is { } provenance && cycle.Progressive.DetailedStoryKeys.Contains(provenance.ProposalItemKey) &&
+                            s.Kind == "Story" && (demoStories.Contains(s.Id) || s.ProposalProvenance is { } provenance && cycle.Progressive.DetailedStoryKeys.Contains(provenance.ProposalItemKey)) &&
                             !completed.Contains(s.Id) && detail.Items.Any(t => t.ParentItemId == s.Id && t.ExecutionMode == WorkItemExecutionModes.Executable && t.Status != "Cancelled" && t.SprintId is Guid sprint && committed.Contains(sprint))).Select(s => s.Id).ToArray();
                         if (ids.Length == 0) return null;
                         staffingStories = ids.ToHashSet();

@@ -128,7 +128,10 @@ public sealed partial class SpecialistAgent
         if (errors.Count > 0) throw new InvalidOperationException(string.Join(" ", errors));
         if (state.Plan is null) await SaveManagerDeliveryAsync(projectId, current => current with { Plan = plan }, context, ct);
         await PopulateManagerBacklogAsync(project, setup, roster, architect.DeclaredRoleKeys.Contains("game-technical-director") ? "game-technical-director" : "software-architect", plan, session, artifact, context, ct);
-        var repository = await context.Platform.SourceControl.ProvisionRepositoryAsync(new(projectId, $"game-{projectId:N}",
+        var projectTitle = project.Name.Trim();
+        if (projectTitle.Length > 160)
+            projectTitle = projectTitle[..(char.IsHighSurrogate(projectTitle[159]) ? 159 : 160)].TrimEnd();
+        var repository = await context.Platform.SourceControl.ProvisionRepositoryAsync(new(projectId, projectTitle,
             "Source for the approved manager-directed game project.", Guid.Empty, $"producer-repository:{projectId:N}"), ct);
         if (repository.Status != "Completed" || repository.RepositoryId is not { } repositoryId)
             return (false, $"The technical backlog and sprints exist. Repository setup is {repository.Status}: {repository.Remediation}");

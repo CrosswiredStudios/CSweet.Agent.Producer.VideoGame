@@ -20,7 +20,7 @@
   },
   "id": "com.csweet.video-game-producer",
   "name": "Gabriel Reyes",
-  "version": "6.23.29",
+  "version": "6.24.0",
   "publisher": {
     "id": "com.csweet",
     "name": "C-Sweet"
@@ -317,6 +317,36 @@
   ],
   "requires": [
     {
+      "name": "platform.evaluation-session.plan.v1",
+      "scope": "organization",
+      "purpose": "Bind an observed independent QA gameplay check to its certified game build.",
+      "modelVisible": false
+    },
+    {
+      "name": "platform.evaluation-session.report.v1",
+      "scope": "organization",
+      "purpose": "Retain actual browser interaction results for the candidate being nominated.",
+      "modelVisible": false
+    },
+    {
+      "name": "platform.evaluation-session.read.v1",
+      "scope": "organization",
+      "purpose": "Read playtest observations for the build being considered for a CEO demo.",
+      "modelVisible": false
+    },
+    {
+      "name": "platform.build.read.v2",
+      "scope": "organization",
+      "purpose": "Identify successful project builds for private CEO play sessions.",
+      "modelVisible": false
+    },
+    {
+      "name": "platform.validation.read.v2",
+      "scope": "organization",
+      "purpose": "Read the exact build's verification before nominating a playable demo.",
+      "modelVisible": false
+    },
+    {
       "name": "work.delivery.read.v1",
       "scope": "organization",
       "purpose": "Read or manage explicitly authorized delivery scope and exact evidence within assigned role grants.",
@@ -516,7 +546,12 @@
     {
       "name": "work.item.cancel",
       "scope": "team",
-      "purpose": "Recoverably supersede untouched, unscheduled planning items that are absent from the latest canonical plan."
+        "purpose": "Retire obsolete work after checking its current revision, dependencies and active writer."
+      },
+      {
+        "name": "work.item.planning.change-set.v1",
+        "scope": "team",
+        "purpose": "Apply approved planning and retirement operations together across the Producer's project boards."
     },
     {
       "name": "work.orchestration.profile.configure.v1",
@@ -959,9 +994,13 @@
       "com.csweet.workstream.changed.v2",
       "com.csweet.work.item.changed.v1",
       "com.csweet.decision.decided.v1",
+      "com.csweet.artifact.revision.decided.v1",
+      "com.csweet.artifact.package.decided.v1",
       "com.csweet.work.sprint.changed.v1",
       "com.csweet.work.execution.changed.v1",
       "com.csweet.work-delivery.changed.v1",
+      "com.csweet.evaluation-session.completed.v1",
+      "com.csweet.build.published.v1",
       "com.csweet.workstream.project-setup.v1",
       "com.csweet.repository.provisioning.changed.v1",
       "com.csweet.project-health.review-due.v1",
