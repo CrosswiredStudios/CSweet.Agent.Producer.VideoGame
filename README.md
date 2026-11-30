@@ -1,4 +1,6 @@
-# Producer 6.23.27
+# Producer 6.23.29
+
+Gabriel checks whether newly supplied evidence resolves a specialist's blocker and queues a retry for the same assignment. [Release notes](releases/6.23.29.md)
 
 Gabriel checks which part of each proposed prerequisite its consumers actually need. [Release notes](releases/6.23.27.md)
 
