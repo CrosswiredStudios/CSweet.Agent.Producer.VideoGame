@@ -18,6 +18,7 @@ public sealed partial class SpecialistAgent
     internal sealed record StoryReviewDraft(Guid SessionId, string ArtifactDigest, GameProposedWorkItemV1 Story, IReadOnlyList<GameProposedWorkItemV1> Tasks)
     {
         internal IReadOnlyList<string> TechnicalConstraints { get; init; } = [];
+        internal ProgressiveRequest? RevisionRequest { get; init; }
         internal bool CopiesWholeStory => Tasks is [var task] && Story.AcceptanceCriteria.Count > 1 &&
             string.Equals(task.Title.Trim(), Story.Title.Trim(), StringComparison.OrdinalIgnoreCase) &&
             Story.AcceptanceCriteria.All(c => task.AcceptanceCriteria.Contains(c, StringComparer.Ordinal));
@@ -26,6 +27,27 @@ public sealed partial class SpecialistAgent
                 proposal.DeliveryItems.Where(i => i.ParentProposalKey == storyKey && !IsScopeContainer(i)).ToArray())
                 { TechnicalConstraints = proposal.TechnicalConstraints };
     }
+    private static async Task<IReadOnlyList<GameProposedWorkItemV1>?> ReadRevisionReviewAsync(StoryReviewDraft draft,
+        GameProductionPlanningCycleV1 cycle, AgentRuntimeContext context, CancellationToken token)
+    {
+        if (draft.RevisionRequest is not { PreviousDraft: Guid previousId, TicketCorrections.Count: > 0 } request) return null;
+        var prior = await context.Platform.Communication.ReadCoordinationAsync(previousId, token);
+        var artifact = prior.Turns.LastOrDefault(t => t.SpeakerOrganizationUserId == prior.Target.OrganizationUserId &&
+            t.Artifact?.Type == "video-game.production.technical-delivery-proposal.v1")?.Artifact;
+        if (prior.BoardSource?.BoardId != cycle.BoardId || artifact?.Digest != request.PreviousDigest || artifact is null ||
+            prior.Initiator.OrganizationUserId.ToString() != context.Identity?.EmployeeId ||
+            ReadProgressiveEvidence(artifact)?.OutlineDigest != request.OutlineDigest) return null;
+        var proposal = artifact.Payload.Deserialize<GameTechnicalDeliveryProposalV1>();
+        if (proposal?.Cycle.ApprovedPackageDigest != cycle.ApprovedPackageDigest || proposal.Cycle.WorkstreamId != cycle.WorkstreamId) return null;
+        var old = proposal.DeliveryItems.Where(t => t.ParentProposalKey == draft.Story.ProposalKey).ToDictionary(t => t.ProposalKey);
+        var changed = request.TicketCorrections.Keys.ToHashSet(StringComparer.Ordinal);
+        if (!changed.IsSubsetOf(old.Keys)) return null;
+        foreach (var item in draft.Tasks)
+            if (!old.TryGetValue(item.ProposalKey, out var original) || JsonSerializer.Serialize(original) != JsonSerializer.Serialize(item))
+                changed.Add(item.ProposalKey);
+        return draft.Tasks.Where(t => changed.Contains(t.ProposalKey) || t.DependencyProposalKeys.Any(changed.Contains)).ToArray();
+    }
+    internal sealed record TicketCorrection(int TicketIndex, string Reason);
     internal sealed record ReviewChoice(string NextGoal, int? NextCandidate, bool DraftAhead, bool KeepDraft, string RevisitWhen,
         string FeelSummary, IReadOnlyList<ReviewAction> Actions)
     {
@@ -34,6 +56,9 @@ public sealed partial class SpecialistAgent
         public IReadOnlyList<int>? VerifiedSources { get; init; }
         public string? DraftRevisionReason { get; init; }
         public string? SingleDeliverableReason { get; init; }
+        public IReadOnlyList<TicketCorrection>? Corrections { get; init; }
+        public string? WholeStoryRevisionReason { get; init; }
+        public IReadOnlyList<IReadOnlyList<string>>? TaskOutcomes { get; init; }
     }
     internal sealed record ReviewReceipt(string Digest, string? Story, ReviewChoice Decision,
         IReadOnlyList<ReviewFact> Evidence, IReadOnlyList<string> Roles, DateTimeOffset ReviewedAt, string Basis)
@@ -44,6 +69,7 @@ public sealed partial class SpecialistAgent
     internal sealed record OutcomeVerification(string Source, bool Planned, bool Verified, IReadOnlyList<Guid> AcceptancePlans);
     internal sealed record ReviewEffects(string? Story, bool DraftAhead, bool KeepDraft, string Guidance, string Basis)
     {
+        public IReadOnlyDictionary<string,string>? TicketCorrections { get; init; }
         public PersonalTodoDependency? Dependency { get; init; }
         public IReadOnlyList<string> AdditionalDrafts { get; init; } = [];
         public string? Disposition { get; init; }
@@ -113,7 +139,7 @@ public sealed partial class SpecialistAgent
         var candidateKeys = choices.Select(c => c.ProposalKey).ToArray();
         var completed = sprints.Where(s => s.Status == "Completed").OrderBy(s => s.Sequence).ThenBy(s => s.Id).ToArray();
         var evidenceDigest = ProducerPolicyFingerprint.Digest(JsonSerializer.Serialize(new {
-            modelContract = "ticket-scope.v8", resourceContext.Fingerprint, cycle.ApprovedPackageDigest, progress.OutlineDigest, candidateKeys, roster.Revision, ownership, outlineConstraints,
+            modelContract = "ticket-scope.v9", resourceContext.Fingerprint, cycle.ApprovedPackageDigest, progress.OutlineDigest, candidateKeys, roster.Revision, ownership, outlineConstraints,
             material = facts.OrderBy(f => f.Kind).ThenBy(f => f.Id),
             candidateContent = choices, completed = completed.Select(s => s.Id) }));
         if (draft is null && progress.DraftSessionId is Guid retainedId && progress.DraftStoryKey is string retainedStory)
@@ -131,6 +157,27 @@ public sealed partial class SpecialistAgent
                     draft = StoryReviewDraft.FromProposal(retainedStory, retainedId, artifact.Digest, proposal);
             }
         }
+        var reviewTasks = draft?.Tasks;
+        object? revisionCoverage = null;
+        if (draft != null && admitting)
+        {
+            var narrowed = await ReadRevisionReviewAsync(draft, cycle, context, token);
+            if (narrowed != null)
+            {
+                reviewTasks = narrowed;
+                var inspected = narrowed.Select(t => t.ProposalKey).ToHashSet();
+                static string OutcomeSummary(string brief)
+                {
+                    var firstLine = brief.Split('\n', 2)[0];
+                    return firstLine[..Math.Min(500, firstLine.Length)];
+                }
+                revisionCoverage = new { completeTicketCount = draft.Tasks.Count, briefsUnderReview = inspected.Count,
+                    allTickets = draft.Tasks.Select(t => new { t.ProposalKey, t.Title, t.DependencyProposalKeys,
+                        previouslyReviewed = !inspected.Contains(t.ProposalKey),
+                        outcome = OutcomeSummary(t.Description),
+                        storyCriteria = t.AcceptanceCriteria.Intersect(draft.Story.AcceptanceCriteria).Select(c => draft.Story.AcceptanceCriteria.ToList().IndexOf(c)) }) };
+            }
+        }
         // Admission of a returned draft is one decision per material change. It is bound to the exact draft and
         // the facts that bear on it: approved scope, recorded direction, findings, acceptance and holds on its own
         // scope. Resource readiness, roster revisions and unrelated board movement do not reopen it; capacity and
@@ -140,7 +187,7 @@ public sealed partial class SpecialistAgent
         {
             var scope = new[] { draft.Story.ProposalKey, draft.Story.ParentProposalKey };
             admissionKey = "game-draft-admission:" + ProducerPolicyFingerprint.Digest(JsonSerializer.Serialize(new {
-                modelContract = "draft-admission.v4", draft.SessionId, draft.ArtifactDigest, story = draft.Story.ProposalKey,
+                modelContract = "draft-admission.v6", draft.SessionId, draft.ArtifactDigest, story = draft.Story.ProposalKey,
                 cycle.ApprovedPackageDigest, progress.OutlineDigest, candidateKeys,
                 tickets = board.Items.Where(i => i.ProposalProvenance is { } p && (scope.Contains(p.ProposalItemKey) ||
                     draft.Tasks.Any(t => t.ProposalKey == p.ProposalItemKey))).OrderBy(i => i.Id).Select(i => new { i.Id, i.PlanningRevision }),
@@ -153,7 +200,7 @@ public sealed partial class SpecialistAgent
         // Keep historical receipt identities for reviews that do not have a completed draft.
         if (draft is not null)
             evidenceDigest = ProducerPolicyFingerprint.Digest(JsonSerializer.Serialize(new {
-                evidenceDigest, draft.SessionId, draft.ArtifactDigest, draft.Story.ProposalKey }));
+                contract = "single-outcome.v1", evidenceDigest, draft.SessionId, draft.ArtifactDigest, draft.Story.ProposalKey }));
         var store = new RevisionSafeProjectState(context.Platform);
         var technicalConstraints = draft?.TechnicalConstraints is { Count: > 0 } returnedConstraints ? returnedConstraints : outlineConstraints ?? [];
         var brief = await context.Platform.Artifacts.GetAsync(handoff.ArtifactId, token);
@@ -212,8 +259,23 @@ public sealed partial class SpecialistAgent
                     and remaining hypotheses. Never invent human playtests, build links or observations. Report a research-only sprint honestly.
                     The Technical Director owns engine, language and library decisions within approved scope. For the first sprint, schedule an engineer to set up the selected stack and run the smallest playable slice from a clean checkout. Include its package lock when applicable. A missing setup artifact is work for that sprint. Return an incomplete brief to Victor once with the specific missing deliverable.
                     technicalConstraints are from the Technical Director's proposal. A build-environment fact selects a certified provider for operations such as packaging or testing. A recipe name does not select the game's runtime library. Respect actual build inputs and explicit business constraints. When the provider needs additional tooling, plan that integration separately from the game's runtime dependencies. Scoped consultation is advice and cannot supersede a recorded technical choice. Cite a concrete unmet requirement or finding when requesting revision.
+                    For ticket-specific returns give corrections [{ticketIndex,reason}] using zero-based positions in provisional and one actionable correction per affected ticket.
+                    On a focused revision, revisionCoverage.allTickets is the complete proposed plan, including retained tickets with their previously reviewed outcomes.
+                    Provisional contains only the full briefs under review. Look in allTickets before declaring any deliverable missing. A retained setup ticket still supplies setup.
+                    Evaluate the changed briefs and their consumers together with that coverage. Return a clear admission decision or actionable correction.
+                    If the Story itself changed and all briefs genuinely need replanning, explain that shared change in wholeStoryRevisionReason.
+                    A single behavior can require several fixtures (three wall directions, boundary values, or inputs). Keep those fixtures together.
+                    Sections supporting one research decision or technical memo form one deliverable. Split only when a distinct behavior or independently useful deliverable can be accepted.
+                    Before admitting a provisional draft return taskOutcomes: an array per ticket, in ticket order. In each array list
+                    every separately testable change that author must deliver. Identify actual behavior from the brief, its pseudocode
+                    and acceptance checks. Try withholding one feature and testing another. List them separately if that test would pass.
+                    A single umbrella description such as "working core loop" is insufficient. New input handling, physics, audiovisual
+                    effects and independent state transitions are separately testable. Routine proof or testing an already-delivered
+                    dependency is evidence for the same change. If any array has multiple outcomes, return the draft to Victor.
                     For every proposed task identify its first independently acceptable result and the prerequisite output it consumes.
                     Return separable results to Victor for smaller tickets, including sequential ones. Keep their verification with each result.
+                    Inspect the boundaries inside each ticket even in a multi-ticket Story. For each dependency ask which output the consumer actually needs.
+                    If a consumer could start before the whole prerequisite is complete, name that earlier result and the affected consumer in your revision to Victor.
                     Check which independent tickets can run in parallel given the roster. Estimate each ticket separately.
                     If copiesWholeStory is true and you keep the draft, supply singleDeliverableReason explaining why no partial result could be accepted.
                     Examine the provisional Story, its assumptions and current evidence. Set keepDraft true when the same draft remains suitable.
@@ -240,14 +302,49 @@ public sealed partial class SpecialistAgent
                     """),
                 new(ChatRole.User, JsonSerializer.Serialize(new { brief = acceptedBrief.Content, sprint = sprint?.Goal, candidates = choices.Select(c => new { c.Title,c.Description }),
                     obligations=ownership?.Coverage??roadmap.ScopeCoverage, resourceContext, technicalConstraints,
-                    provisionalStory = draft?.Story.ProposalKey, storyDefinition = draft?.Story, provisional = draft?.Tasks, copiesWholeStory = draft?.CopiesWholeStory == true,
+                    provisionalStory = draft?.Story.ProposalKey, storyDefinition = draft?.Story, provisional = reviewTasks, revisionCoverage, copiesWholeStory = draft?.CopiesWholeStory == true,
                     evidence, roles, roster = roster.Members.Select(m => new { m.DisplayName, m.DeclaredRoleKeys,m.SpecializationKeys,m.IsAvailable }) }))
             ], new AgentModelJsonRequest<ReviewChoice>("game planning review") {
                 Options = ResponseOptions(), Normalize = value =>
                 {
                     value = ValidateReview(value, choices.Count, roles, evidence, draft is null ? null : Array.IndexOf(candidateKeys, draft.Story.ProposalKey));
+                    if (revisionCoverage != null && value.Disposition == "refine" && string.IsNullOrWhiteSpace(value.DraftRevisionReason))
+                        throw new AgentModelJsonException("For this returned Story, check the complete allTickets list and give a draftRevisionReason and ticket corrections. The limited set of full briefs does not remove retained tickets.");
                     if (value.KeepDraft && draft?.CopiesWholeStory == true && string.IsNullOrWhiteSpace(value.SingleDeliverableReason))
                         throw new AgentModelJsonException("The only task copies the whole Story. Return a revision naming independently verifiable results, or explain in singleDeliverableReason why the result is indivisible.");
+                    if (value.KeepDraft && value.NextCandidate is int selected && draft is { Tasks.Count: > 0 } &&
+                        candidateKeys[selected] == draft.Story.ProposalKey)
+                    {
+                        var outcomes = value.TaskOutcomes;
+                        if (outcomes?.Count != reviewTasks!.Count || outcomes.Any(group =>
+                            group is null || group.Count == 0 || group.Any(string.IsNullOrWhiteSpace)))
+                            throw new AgentModelJsonException("Admission needs taskOutcomes with one nonempty list of independently testable changes per provisional ticket. Inspect every brief.");
+                        var bundled = outcomes.Select((group, index) => (group, index)).Where(x => x.group.Count > 1)
+                            .Select(x => reviewTasks[x.index].Title + " → " + string.Join(" / ", x.group)).ToArray();
+                        if (bundled.Length > 0)
+                        {
+                            var reason = "Split each of these independently testable outcomes into its own ticket: " + string.Join("\n", bundled);
+                            var corrections = (value.Corrections ?? []).Concat(outcomes.Select((group, index) => (group, index))
+                                .Where(x => x.group.Count > 1).Select(x => new TicketCorrection(x.index, string.Join(" / ", x.group))))
+                                .GroupBy(c => c.TicketIndex).Select(group => new TicketCorrection(group.Key, string.Join(" ", group.Select(c => c.Reason)))).ToArray();
+                            value = value with { Corrections = corrections, KeepDraft = false, DraftAhead = false, DraftRevisionReason = reason,
+                                AdditionalDraftCandidates = [], NextGoal = "Revise the bundled tickets",
+                                Actions = [.. value.Actions.Where(a => a.Kind != "proceed"), new("refine",
+                                    "Return the outcome review to the Technical Director.", null, value.Actions.SelectMany(a => a.EvidenceIndexes).Distinct().ToArray())] };
+                        }
+                    }
+                    if (!value.KeepDraft && value.Corrections is not { Count: > 0 } && reviewTasks != null &&
+                        value.TaskOutcomes is { } returned && returned.Count == reviewTasks.Count)
+                        value = value with { Corrections = returned.Select((g,i) => (g,i)).Where(x => x.g is { Count: > 1 })
+                            .Select(x => new TicketCorrection(x.i, string.Join(" / ", x.g))).ToArray() };
+                    if (value.Corrections is { Count: > 0 } correctionsToCheck && (value.KeepDraft || reviewTasks is null ||
+                        correctionsToCheck.Any(c => c is null || c.TicketIndex < 0 || c.TicketIndex >= reviewTasks.Count || string.IsNullOrWhiteSpace(c.Reason)) ||
+                        correctionsToCheck.Select(c => c.TicketIndex).Distinct().Count() != correctionsToCheck.Count))
+                        throw new AgentModelJsonException("Return one distinct in-range correction per affected provisional ticket only when returning the draft.");
+                    if (!value.KeepDraft && draft is { Tasks.Count: > 1 } && value.NextCandidate is int returnedStory &&
+                        candidateKeys[returnedStory] == draft.Story.ProposalKey && value.Corrections is not { Count: > 0 } &&
+                        string.IsNullOrWhiteSpace(value.WholeStoryRevisionReason))
+                        throw new AgentModelJsonException("Identify the affected provisional tickets in corrections. Give wholeStoryRevisionReason only for a change requiring every brief to be replanned.");
                     var obligations=ownership?.Coverage??roadmap.ScopeCoverage;
                     if(value.VerifiedSources?.Any(i=>i<0||i>=obligations.Count)==true)
                         throw new AgentModelJsonException("Verified source indexes must refer to supplied approved obligations.");
@@ -322,6 +419,8 @@ public sealed partial class SpecialistAgent
         return new(current.Story, current.Decision.DraftAhead, current.Decision.KeepDraft, current.Decision.NextGoal + " " +
             string.Join(" ", current.Decision.Actions.Select(a => a.Rationale).Append(current.Decision.DraftRevisionReason)).TrimEnd(), current.Digest)
         {
+            TicketCorrections = current.Decision.Corrections is { Count: > 0 } corrections && reviewTasks != null
+                ? corrections.ToDictionary(c => reviewTasks[c.TicketIndex].ProposalKey, c => c.Reason) : null,
             AdditionalDrafts = (current.Decision.AdditionalDraftCandidates ?? []).Select(i => candidateKeys[i]).ToArray(),
             Disposition = current.Decision.Disposition,
             Dependency = pendingBuild is null ? null : new(ResourceCapabilities.Changed, pendingBuild.Id, "Pending")

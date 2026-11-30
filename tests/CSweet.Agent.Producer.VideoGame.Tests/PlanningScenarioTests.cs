@@ -61,7 +61,8 @@ public sealed partial class ProgressivePlanningTests
                     var candidates = input.GetProperty("candidates").GetArrayLength();
                     var reply = new SpecialistAgent.ReviewChoice("Advance the next increment", candidates > 0 ? 0 : null, true,
                         input.GetProperty("provisional").ValueKind == JsonValueKind.Array, "After this increment", "Planning only",
-                        [new(candidates > 0 ? "proceed" : "refine", "Current evidence supports it", null, [0])]) { Disposition = candidates > 0 ? "select" : "wait" };
+                        [new(candidates > 0 ? "proceed" : "refine", "Current evidence supports it", null, [0])]) { Disposition = candidates > 0 ? "select" : "wait",
+                            TaskOutcomes = input.GetProperty("provisional").ValueKind == JsonValueKind.Array ? input.GetProperty("provisional").EnumerateArray().Select(t => new[] { t.GetProperty("Title").GetString()! }).ToArray() : null };
                     return Task.FromResult<object>(new { text = JsonSerializer.Serialize(reply, Web) });
                 });
             context = F.Runtime.CreateContext(identity: new(F.Session.Initiator.OrganizationUserId.ToString(), "Gabriel", null, null, null, [], null, null, null));

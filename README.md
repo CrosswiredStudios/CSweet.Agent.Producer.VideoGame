@@ -1,4 +1,8 @@
-# Producer 6.23.23
+# Producer 6.23.27
+
+Gabriel checks which part of each proposed prerequisite its consumers actually need. [Release notes](releases/6.23.27.md)
+
+## Producer 6.23.23
 
 Gabriel requests staffing from selected sprint tickets and follows through on returned staffing reviews. [Release notes](releases/6.23.23.md)
 

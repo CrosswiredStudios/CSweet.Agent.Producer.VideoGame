@@ -12,7 +12,13 @@ public sealed partial class SpecialistAgent
     internal sealed record ProgressiveRequest(string Phase, string DirectionsDigest, string? ScopeKey = null,
         string? OutlineDigest = null, string? StoryKey = null, IReadOnlyList<string>? DetailedStoryKeys = null, string? ReviewDirectionsDigest = null, IReadOnlyList<string>? ManagerDirections = null, bool Adaptive = false, string? DraftBasis = null, IReadOnlyDictionary<string,string>? AcceptedBases = null,
         [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-        Guid? PreviousDraft = null);
+        Guid? PreviousDraft = null)
+    {
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public IReadOnlyDictionary<string,string>? TicketCorrections { get; init; }
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public string? PreviousDigest { get; init; }
+    }
     internal sealed record ProgressiveCoverage(string SourceKey, IReadOnlyList<string> ProposalKeys)
     {
         [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
@@ -48,8 +54,20 @@ public sealed partial class SpecialistAgent
     }
     private static readonly JsonSerializerOptions ProgressiveJson = new(JsonSerializerDefaults.Web);
 
-    internal static ProgressiveEvidence? ReadProgressiveEvidence(AgentCoordinationArtifact artifact) =>
-        artifact.Payload.TryGetProperty("progressivePlanning", out var evidence) ? evidence.Deserialize<ProgressiveEvidence>(ProgressiveJson) : null;
+    internal static ProgressiveEvidence? ReadProgressiveEvidence(AgentCoordinationArtifact artifact)
+    {
+        if (!artifact.Payload.TryGetProperty("progressivePlanning", out var evidence)) return null;
+        if (!evidence.TryGetProperty("taskConstraints", out var rules) || rules.ValueKind != JsonValueKind.Object ||
+            !rules.TryGetProperty("byTask", out var byTask) || byTask.ValueKind != JsonValueKind.Object)
+            return evidence.Deserialize<ProgressiveEvidence>(ProgressiveJson);
+        var catalog = rules.GetProperty("catalog").Deserialize<string[]>(ProgressiveJson)!;
+        var expanded = byTask.EnumerateObject().ToDictionary(pair => pair.Name, pair => pair.Value.EnumerateArray().Select(entry =>
+            entry.TryGetInt32(out int i) && i >= 0 && i < catalog.Length ? catalog[i] :
+                throw new JsonException("A task constraint index falls outside the proposal's rule catalog.")).ToArray());
+        var canonical = JsonNode.Parse(evidence.GetRawText())!.AsObject();
+        canonical.Remove("taskConstraints");
+        return canonical.Deserialize<ProgressiveEvidence>(ProgressiveJson)! with { TaskConstraints = expanded };
+    }
 
     internal static AgentCoordinationArtifactSubmission ProgressiveRequestArtifact(GameProductionPlanningCycleV1 cycle,
         IReadOnlyList<ArtifactPackageMemberDigest> members, ProgressiveRequest request, string? boardTitle = null)
@@ -279,6 +297,9 @@ public sealed partial class SpecialistAgent
                     var livePlans = await context.Platform.Work.ReadDeliveryPlansAsync(new(cycle.WorkstreamId), token);
                     var liveSprints = await context.Platform.Work.ListSprintsAsync(boardId, token);
                     var returnedDraft = StoryReviewDraft.FromProposal(pending, currentSession.Id, currentArtifact.Digest, current);
+                    if (currentSession.Turns.FirstOrDefault(t => t.Ordinal == 0 && t.SpeakerOrganizationUserId == currentSession.Initiator.OrganizationUserId)?.Artifact is { } input &&
+                        input.Payload.TryGetProperty("progressivePlanning", out var planningRequest))
+                        returnedDraft = returnedDraft with { RevisionRequest = planningRequest.Deserialize<ProgressiveRequest>(ProgressiveJson) };
                     var decision = await review(progress, eligible, liveBoard, livePlans, liveSprints, returnedDraft);
                     if (decision.Disposition == "wait") return new(progress, Waiting: decision.Guidance) { Dependency = decision.Dependency };
                     if (prior.Count > 0 && !HasAcceptedProgressiveIncrements(priorPlan, prior.ToArray(), liveBoard.Items, livePlans, true))
@@ -289,7 +310,7 @@ public sealed partial class SpecialistAgent
                             previous = currentSession.Id, currentArtifact.Digest, review = decision.Basis }));
                         var bases = new Dictionary<string,string>(progress.AcceptedBases) { [pending] = revisionBasis };
                         var revision = await OpenStoryRequestAsync(pending, revisionBasis, returnedDraft.Story.Title,
-                            currentSession.Id, decision.Guidance, current.ProposalDigest, bases);
+                            currentSession.Id, decision.Guidance, current.ProposalDigest, bases, decision.TicketCorrections, currentArtifact.Digest);
                         return new(progress with { RefinementSessionId = revision.Id, PendingStoryKey = pending,
                             AcceptedBases = bases, AdmissionReviewBasis = decision.Basis,
                             DraftSessionId = null, DraftStoryKey = null, DraftBasis = null, DraftDirection = null },
@@ -370,11 +391,11 @@ public sealed partial class SpecialistAgent
                     assessment?.Guidance + (progress.StoryRetryReason is { } previous ? " The previous attempt could not be used: " + previous + " Correct that in this attempt." : ""),
                     current.ProposalDigest, progress.AcceptedBases);
             async Task<AgentCoordinationSession> OpenStoryRequestAsync(string storyKey, string draftBasis, string title,
-                Guid? previousDraft, string guidance, string parentDigest, IReadOnlyDictionary<string,string> bases)
+                Guid? previousDraft, string guidance, string parentDigest, IReadOnlyDictionary<string,string> bases, IReadOnlyDictionary<string,string>? corrections = null, string? previousDigest = null)
             {
                 var request = new ProgressiveRequest("Story", evidence.DirectionsDigest, evidence.ScopeKey, evidence.OutlineDigest, storyKey, progress.DetailedStoryKeys,
                     ReviewDirectionsDigest: progress.ReviewedDirectionsDigest != evidence.DirectionsDigest ? progress.ReviewedDirectionsDigest : null, Adaptive: evidence.Adaptive, DraftBasis: evidence.Adaptive ? draftBasis : null, AcceptedBases: bases,
-                    PreviousDraft: previousDraft);
+                    PreviousDraft: previousDraft) { TicketCorrections = corrections, PreviousDigest = corrections is null ? null : previousDigest };
                 return await context.Platform.Communication.StartBoardCoordinationAsync(new(
                     Guid.Parse(technicalDirector.EmployeeId), boardId, "Refine next increment: " + storyKey,
                     "Refine this increment against the approved Epic. State assumptions about pending prerequisites and how to verify them. This request grants no execution authority.",
