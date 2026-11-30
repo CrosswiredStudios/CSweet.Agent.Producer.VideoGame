@@ -70,9 +70,16 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase
         AgentRuntimeContext context,
         CancellationToken cancellationToken)
     {
+        if (request.Transcript.LastOrDefault()?.Artifact?.Type == DemoFeedbackType)
+            return await ReceiveDemoFeedbackAsync(request, context, cancellationToken);
         if (ScopedWorkRefinement.IsReply(request)) return await ScopedWorkRefinement.ReceiveAsync(request, context, cancellationToken);
         if (WorkContributions.IsReply(request))
+        {
+            if (request.Transcript.Any(t => t.SpeakerOrganizationUserId == request.Self.OrganizationUserId &&
+                t.Artifact?.Type == WorkContributions.RequestType && t.Artifact.Key.StartsWith("demo-advice:", StringComparison.Ordinal)))
+                return await ReceiveDemoAdviceAsync(request, context, cancellationToken);
             return await WorkContributions.ReceiveAsync(request, context, cancellationToken);
+        }
         if (request.Transcript.Any(t => t.SpeakerOrganizationUserId == request.Counterpart.OrganizationUserId &&
             t.Artifact?.Type == WorkContributions.RequestType))
             return await WorkContributions.ExecuteAsync(request, context,
@@ -286,7 +293,18 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase
         var contributionReviews = boards.Where(b => !b.IsArchived && b.ManagerOrganizationUserId.ToString() == context.Identity?.EmployeeId)
             .Select(board => new Func<CancellationToken, Task>(ct => WorkIssueContributions.ReviewAsync(board.Id, context,
                 (contribution, token) => AssessWorkIssueContributionAsync(contribution, context, token), ct)));
-        await IndependentWork.RunAsync(contributionReviews.Append(ContinuePlanningAsync), cancellationToken);
+        var reviews = contributionReviews.Append(ContinuePlanningAsync);
+        if (review.Reason == AgentAttentionReasons.Periodic)
+            reviews = reviews.Append(async ct =>
+            {
+                foreach (var board in boards.Where(b => !b.IsArchived && b.WorkstreamId.HasValue && b.TeamId.HasValue &&
+                    b.ManagerOrganizationUserId.ToString() == context.Identity?.EmployeeId))
+                {
+                    await RecoverDemoDecisionsAsync(board.WorkstreamId!.Value, context, ct);
+                    await ConsiderPlayableDemoAsync(board, context, ct);
+                }
+            });
+        await IndependentWork.RunAsync(reviews, cancellationToken);
 
         async Task ContinuePlanningAsync(CancellationToken planningToken)
         {
@@ -514,6 +532,36 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase
         AgentRuntimeContext context,
         CancellationToken cancellationToken)
     {
+        if (message.EventType == WorkstreamEventNames.SprintChangedV1 &&
+            message.Data.Deserialize<GenericResourceEvent>(JsonSerializerOptions.Web) is { AggregateType: "Sprint", Context.WorkstreamId: Guid projectId,
+                Context.BoardId: Guid boardId } sprintChange)
+        {
+            var stored = await context.Platform.ReadOperatingStateAsync<ReviewReceipt>($"game-sprint-review-v2:{projectId:N}:{sprintChange.AggregateId:N}", cancellationToken);
+            if (stored != null && (await context.Platform.Work.ListBoardsAsync(cancellationToken: cancellationToken)).Any(b =>
+                b.Id == boardId && b.WorkstreamId == projectId && !b.IsArchived && b.ManagerOrganizationUserId.ToString() == context.Identity?.EmployeeId))
+            {
+                var completed = (await context.Platform.Work.ListSprintsAsync(boardId, cancellationToken))
+                    .SingleOrDefault(s => s.Id == sprintChange.AggregateId && s.Status == "Completed");
+                if (completed != null) await PublishSprintReviewAsync(projectId, boardId, completed, stored.Payload, context, cancellationToken);
+            }
+        }
+        if (message.EventType is WorkstreamEventNames.ArtifactRevisionDecidedV1 or WorkstreamEventNames.ArtifactPackageDecidedV1)
+        {
+            var revision = message.Data.Deserialize<GenericResourceEvent>(JsonSerializerOptions.Web);
+            if (revision?.Context.WorkstreamId is Guid project)
+                await RecoverDemoDecisionsAsync(project, context, cancellationToken);
+            return;
+        }
+        if (message.EventType is WorkstreamEventNames.BuildPublishedV1 or WorkstreamEventNames.EvaluationCompletedV1)
+        {
+            var hint = message.Data.Deserialize<GenericResourceEvent>(JsonSerializerOptions.Web);
+            if (hint?.Context.WorkstreamId is not { } project) return;
+            foreach (var board in (await context.Platform.Work.ListBoardsAsync(cancellationToken: cancellationToken))
+                .Where(b => b.WorkstreamId == project && b.TeamId.HasValue && !b.IsArchived &&
+                    b.ManagerOrganizationUserId.ToString() == context.Identity?.EmployeeId))
+                await ConsiderPlayableDemoAsync(board, context, cancellationToken);
+            return;
+        }
         if (message.EventType == TicketConversations.Discussion.Changed)
         {
             await TicketConversations.Discussion.HandleAsync(message, context, ct => DiscussionClientAsync(context, ct), cancellationToken);
@@ -531,6 +579,9 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase
             await HandleOnboardedAsync(message, context, cancellationToken);
             return;
         }
+        if (message.EventType == WorkstreamEventNames.DecisionDecidedV1 &&
+            message.Data.Deserialize<GenericResourceEvent>(JsonSerializerOptions.Web) is { Context.WorkstreamId: { } demoProject } direction &&
+            await ContinueDemoDecisionAsync(demoProject, direction.AggregateId, context, cancellationToken)) return;
         if (message.EventType == WorkstreamEventNames.DecisionDecidedV1 &&
             await ContinueStoppedWorkDecisionAsync(message, context, cancellationToken)) return;
         if (message.EventType is ResourceCapabilities.Changed or "com.csweet.project-approval.decided.v1" or "com.csweet.workforce.changed.v1" or "com.csweet.hiring-recommendation.fulfilled.v1" or

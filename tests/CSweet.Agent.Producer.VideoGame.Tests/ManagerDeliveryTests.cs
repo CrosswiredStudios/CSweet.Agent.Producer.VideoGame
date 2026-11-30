@@ -1,11 +1,62 @@
 using System.Text.Json;
 using CSweet.Agent.SDK;
+using CSweet.Agent.Testing;
 using CSweet.WorkManagement.Contracts;
 
 namespace CSweet.Agent.Producer.VideoGame.Tests;
 
 public sealed class ManagerDeliveryTests
 {
+    [Theory, Trait("Category", "AgentHarness")]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Project_title_is_used_for_one_repository_request_on_redelivery(bool longTitle)
+    {
+        const string title = "Prism Breaker";
+        var fixture = new Journey(projectName: longTitle ? title + " " + new string('x', 200) : title);
+        var platform = fixture.Runtime;
+        var owner = fixture.Project.AccountableManagerOrganizationUserId;
+        var card = new PersonalTodoItem(Guid.NewGuid(), Guid.NewGuid(), owner, owner, "Gabriel",
+            "Coordinate Prism Breaker", "", PersonalTodoStatuses.Ready, "High", 0, 1, null, null, null, [],
+            null, null, DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch)
+        {
+            CorrelationId = $"producer-manager-delivery:{fixture.Project.Id:N}",
+            WorkContext = new(WorkstreamId: fixture.Project.Id)
+        };
+        var wake = new PersonalTodoAvailableEvent(owner, card.BoardId, card.Id);
+        var deferrals = new List<DeferPersonalTodoItemRequest>();
+        var claimed = false;
+        platform.RegisterCapability<ClaimPersonalTodoItemRequest, PersonalTodoClaim>(PersonalTodoCapabilities.Claim,
+            (_, _) =>
+            {
+                if (claimed) return Task.FromResult(new PersonalTodoClaim(null));
+                claimed = true;
+                return Task.FromResult(new PersonalTodoClaim(card));
+            });
+        platform.RegisterCapability<DeferPersonalTodoItemRequest, PersonalTodoItem>(PersonalTodoCapabilities.Defer,
+            (request, _) => { deferrals.Add(request); return Task.FromResult(card); });
+        AgentTestHost Start() => new(new SpecialistAgent(), platform, fixture.Context.Identity,
+            installationId: fixture.Context.InstallationId);
+
+        var planning = await Start().DeliverEventAsync(PersonalTodoEvents.Available, wake);
+        Assert.True(planning.Succeeded, planning.Error);
+        fixture.ReturnPlan = true;
+        var deliveryId = Guid.NewGuid();
+        for (var delivery = 0; delivery < 2; delivery++)
+        {
+            claimed = false;
+            var result = await Start().DeliverEventAsync(PersonalTodoEvents.Available, wake, deliveryId);
+            Assert.True(result.Succeeded, result.Error);
+        }
+
+        var request = Assert.Single(fixture.AcceptedRepositoryRequests).Value;
+        Assert.Equal(fixture.Project.Id, request.ProductOrWorkstreamId);
+        Assert.Equal(longTitle ? fixture.Project.Name[..160] : title, request.ProjectDisplayName);
+        Assert.Equal($"producer-repository:{fixture.Project.Id:N}", request.IdempotencyKey);
+        Assert.Equal(3, deferrals.Count);
+        Assert.Single(fixture.Started);
+    }
+
     [Theory]
     [InlineData("game-technical-director")]
     [InlineData("software-architect")]
@@ -79,6 +130,8 @@ public sealed class ManagerDeliveryTests
         private WorkDeliveryPlanResponse? _delivery;
         public WorkstreamDetail Project { get; private set; }
         public AgentRuntimeContext Context { get; }
+        public AgentTestRuntime Runtime { get; }
+        public Dictionary<string, ProvisionSourceControlRepositoryRequest> AcceptedRepositoryRequests { get; } = [];
         public Dictionary<Guid, WorkItem> Items { get; } = [];
         public Dictionary<Guid, WorkSprint> Sprints { get; } = [];
         public List<Guid> Started { get; } = [];
@@ -94,9 +147,9 @@ public sealed class ManagerDeliveryTests
         private AgentCoordinationSession? _session;
         private readonly AgentTeamContext _roster;
         private WorkBoardSummary Board => new(_board, "Demo", "Demo", false, false, 1, []) { TeamId = _team, WorkstreamId = Project.Id, ManagerOrganizationUserId = _producer };
-        public Journey(string technicalRole = "game-technical-director")
+        public Journey(string technicalRole = "game-technical-director", string projectName = "Breakout")
         {
-            Project = new(Guid.NewGuid(), "Breakout", "A playable breakout demo", ["Playable"], "concept", "Approved", _producer, null, null, null,
+            Project = new(Guid.NewGuid(), projectName, "A playable breakout demo", ["Playable"], "concept", "Approved", _producer, null, null, null,
                 "video-game-manager-brief.v1", 3, null, "profile-digest", 2);
             AgentTeammate Member(Guid person, Guid installation, string role) => new(person.ToString(), role, "Agent", null, null, "Teammate", "Online")
                 { AgentInstallationId = installation, DeclaredRoleKeys = [role], EffectiveCapabilities = role == "software-developer" ? ["work.execution.run", "software-development.implement.v1"] : ["work.execution.run"], RuntimeEligibility = "Eligible" };
@@ -158,7 +211,12 @@ public sealed class ManagerDeliveryTests
                 .RegisterCapability<EstimateWorkItemRequest, WorkItem>(WorkItemCapabilities.Estimate, (r, _) => Task.FromResult(Items[r.ItemId] = Items[r.ItemId] with { EstimatePoints = r.EstimatePoints, Revision = r.ExpectedItemRevision + 1 }))
                 .RegisterCapability<SetWorkItemSprintRequest, WorkItem>(WorkSprintCapabilities.ManageScope, (r, _) => Task.FromResult(Items[r.ItemId] = Items[r.ItemId] with { SprintId = r.SprintId, Revision = r.ExpectedItemRevision + 1 }))
                 .RegisterCapability<FinalizeWorkItemDeliveryRequest, WorkItem>(WorkItemCapabilities.FinalizeDelivery, (r, _) => Task.FromResult(Items[r.ItemId] = Items[r.ItemId] with { Delivery = r.Delivery, StageAssignments = r.StageAssignments, AccountableOrganizationUserId = r.AccountableOrganizationUserId, Revision = r.ExpectedRevision + 1 }))
-                .RegisterCapability<ProvisionSourceControlRepositoryRequest, RepositoryProvisioningResult>(SourceControlCapabilities.ProvisionRepository, (_, _) => Task.FromResult(new RepositoryProvisioningResult(Guid.NewGuid(), "Completed", _repo, null, null)))
+                .RegisterCapability<ProvisionSourceControlRepositoryRequest, RepositoryProvisioningResult>(SourceControlCapabilities.ProvisionRepository, (r, _) =>
+                {
+                    if (!AcceptedRepositoryRequests.TryAdd(r.IdempotencyKey, r))
+                        Assert.Equal(AcceptedRepositoryRequests[r.IdempotencyKey], r);
+                    return Task.FromResult(new RepositoryProvisioningResult(_repo, "Completed", _repo, null, null));
+                })
                 .RegisterCapability<TeamRepositoryOptionsRequest, IReadOnlyList<TeamRepositoryOption>>(SourceControlCapabilities.TeamRepositoryOptions, (_, _) => Task.FromResult<IReadOnlyList<TeamRepositoryOption>>([new(_repo, "Game", "InternalGit", "game", "main", "Internal")]))
                 .RegisterCapability<WorkBoardReference, IReadOnlyList<WorkSprint>>(WorkSprintCapabilities.Read, (_, _) => Task.FromResult<IReadOnlyList<WorkSprint>>(Sprints.Values.ToArray()))
                 .RegisterCapability<ReadWorkOrchestrationRequest, WorkSprintExecutionResponse>(WorkOrchestrationCapabilities.Read, (r, _) => Task.FromResult(
@@ -180,7 +238,8 @@ public sealed class ManagerDeliveryTests
             runtime.RegisterCapability<JsonElement, JsonElement>(WorkItemCapabilities.Read, (r, _) => Task.FromResult(
                 r.TryGetProperty("itemId", out var id) && id.ValueKind == JsonValueKind.String ? JsonSerializer.SerializeToElement(Items[id.GetGuid()], Json) :
                 JsonSerializer.SerializeToElement(new WorkBoardDetail(Board, [new(_ready, "Ready", "ToDo", 0, "Disabled", null), new(_done, "Done", "Done", 1, "Disabled", null)], Items.Values.ToArray()), Json)));
-            Context = runtime.CreateContext(installationId: _installation.ToString(), identity: new(_producer.ToString(), "Gabriel", null, "Producer", null, [], null, Guid.NewGuid().ToString(), "Owner"));
+            Runtime = runtime;
+            Context = Runtime.CreateContext(installationId: _installation.ToString(), identity: new(_producer.ToString(), "Gabriel", null, "Producer", null, [], null, Guid.NewGuid().ToString(), "Owner"));
         }
         public void CompleteSprint(int number)
         {

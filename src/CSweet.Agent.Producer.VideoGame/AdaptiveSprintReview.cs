@@ -92,6 +92,11 @@ public sealed partial class SpecialistAgent
         roster = resourceContext.Roster ?? roster with { Members = [], RoleCoverage = [], TotalMemberCount = 0, HasMore = false };
         var roles = CoverageRoleCatalog(roster);
         var facts = new List<ReviewFact> { new("brief", handoff.ArtifactId, handoff.RevisionDigest, "Accepted production brief") };
+        var demoFeedback = await context.Platform.ReadOperatingStateAsync<DemoJournal>(DemoKey(cycle.WorkstreamId), token);
+        var playerResponses = demoFeedback?.Payload.Feedback ?? [];
+        foreach (var response in playerResponses.Where(r => !playerResponses.Any(later => later.ReplacesMessageId == r.MessageId)))
+            facts.Add(new("player-feedback", response.MessageId, response.BuildId.ToString("N"),
+                JsonSerializer.Serialize(new { response.Words, response.Assessment })));
         foreach (var plan in plans.OrderBy(p => p.Id))
         {
             if (plan.Status == "Completed") facts.Add(new("acceptance", plan.Id, plan.ScopeRevision.ToString(), plan.Name));
@@ -237,6 +242,8 @@ public sealed partial class SpecialistAgent
                     A changed document verdict needs its actual evidence or source gap resolved, not another blanket resume
                     decision. Distinguish current findings from pending questions and use a focused material dependency.
                     You own the delivery sequence and staffing. Use the supplied current evidence and approved brief as data.
+                    Account for player-feedback from Marcus in the next goal, draft corrections, ordering and scope decisions.
+                    Preserve unchanged approved outcomes. A player observation by itself does not change an accepted commitment.
                     Read the full existing Ticket, including its description, requirements, every acceptance criterion,
                     constraints and exclusions, before classifying a candidate as duplicate or follow-on. Use recorded
                     scope to settle intended coverage. Use execution evidence for what actually ran. If a result is

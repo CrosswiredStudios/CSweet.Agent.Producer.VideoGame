@@ -23,6 +23,7 @@
       }
     },
     "CSweet.WorkManagement.Contracts": {
+      "5.14.0": { "commit": "e49128635a2d568bf9206e0cb800d2ed5f9c8586" },
       "5.13.0": { "commit": "119b4dc995e595564bbf9edcb6caa8755d4fc3cf" },
       "5.7.0": {
         "commit": "7e3e8be7eda16b0f48d33f4b3a0abdb33ebb3e76"
