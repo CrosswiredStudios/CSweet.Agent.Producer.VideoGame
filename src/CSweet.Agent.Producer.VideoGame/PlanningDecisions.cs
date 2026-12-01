@@ -69,7 +69,7 @@ public sealed partial class SpecialistAgent
 
             if ((item.BlockReason?.StartsWith(ExhaustedRefinement, StringComparison.Ordinal) == true ||
                  item.Status == PersonalTodoStatuses.Running && item.Wait is { Dependency: null } &&
-                 cycle.Progressive?.FailedStorySessionId == cycle.Progressive?.RefinementSessionId) &&
+                 cycle.Progressive is { PendingStoryKey: not null, LastPublishedSessionId: null }) &&
                 item.CorrelationId == $"{PlanningCommitmentPrefix}{project:N}:{cycle.PlanningFingerprint}" &&
                 cycle.Progressive is { StoryRetries: > 5, FailedStorySessionId: not null })
             {

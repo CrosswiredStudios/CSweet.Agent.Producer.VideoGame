@@ -271,6 +271,24 @@ public sealed partial class SpecialistAgent
                     throw new InvalidOperationException("The refinement session no longer belongs to this board and planning authority.");
                 if (currentSession.Status == "Cancelled")
                     return new(progress, Blocker: PlanningRecoveryMarker + ": The current increment's refinement was cancelled. Preserve the published outline and address the specialist diagnostic before retrying: " + currentSession.FinalSummary);
+                // A ticket revision confirms what to change, not which Epic should start
+                // the sprint. Reassess inherited selections before waiting or admission.
+                if (evidence.Adaptive && review != null && progress.DetailedStoryKeys.Count == 0 && progress.LastPublishedSessionId is null &&
+                    progress.PendingStoryKey is string secondary && progress.AcceptedBases.TryGetValue(secondary, out var secondaryBasis) &&
+                    OwnershipCandidates(SuccessorCandidates(outline.DeliveryItems, progress.DetailedStoryKeys.ToHashSet()),
+                        outline.DeliveryItems, ownership).FirstOrDefault() is { } first && first.ProposalKey != secondary)
+                {
+                    var currentDirection = directionReview?.ReviewedDirectionsDigest ?? evidence.DirectionsDigest;
+                    if (progress.ReviewedKickoffSelection != new KickoffSelection(first.ProposalKey, secondary, currentDirection))
+                    {
+                        var retainedDrafts = new Dictionary<string, ProvisionalStory>(progress.AdditionalDrafts);
+                        if (currentSession.Status is "Active" or "Summarizing" or "Completed")
+                            retainedDrafts[secondary] = new(sessionId, secondaryBasis, currentDirection, outline.ProposalDigest);
+                        return new(progress with { AdditionalDrafts = retainedDrafts, PendingStoryKey = null, RefinementSessionId = null,
+                            StoryRetries = 0, StoryRetryReason = null, FailedStorySessionId = null, AdmissionReviewBasis = null },
+                            Waiting: "Reassess the first eligible Epic and its staffing. Secondary refinement is retained.") { OwnNextStep = true };
+                    }
+                }
                 if (currentSession.Status is "Failed" or "Blocked")
                     // The Technical Director's attempt failed. Set it aside and ask again on the retry;
                     // the published outline and accepted Stories are untouched.
@@ -425,6 +443,9 @@ public sealed partial class SpecialistAgent
                 }
             }
             progress = progress with { AdditionalDrafts = extras };
+            if (evidence.Adaptive && detailed.Count == 0 && assessment is not null && candidates.Count > 0)
+                progress = progress with { ReviewedKickoffSelection = candidates[0].ProposalKey == next ? null :
+                    new(candidates[0].ProposalKey, next, direction) };
             if (extras.TryGetValue(next, out var promoted) && promoted.Direction == direction && assessment?.KeepDraft == true &&
                 progress.DraftStoryKey != next)
             {

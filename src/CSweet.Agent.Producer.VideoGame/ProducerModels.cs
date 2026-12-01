@@ -114,6 +114,8 @@ public sealed record ProgressivePlanningProgress(string ScopeKey, string Outline
     public IReadOnlyDictionary<string,string> AcceptedBases { get; init; } = new Dictionary<string,string>();
     public Guid? LastPublishedSessionId { get; init; }
     public string? AdmissionReviewBasis { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public KickoffSelection? ReviewedKickoffSelection { get; init; }
     public Guid? DraftSessionId { get; init; }
     public string? DraftStoryKey { get; init; }
     public string? DraftBasis { get; init; }
@@ -130,6 +132,7 @@ public sealed record ProgressivePlanningProgress(string ScopeKey, string Outline
 }
 
 public sealed record ProvisionalStory(Guid SessionId, string Basis, string Direction, string ParentRevision);
+public sealed record KickoffSelection(string FirstEligible, string Selected, string Direction);
 
 public static class ProducerPhaseResolver
 {
