@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using CrosswiredStudios.VideoGame.AgentKit;
 using CSweet.Agent.SDK;
 using CSweet.Agent.SDK.VideoGame.Contracts;
@@ -11,8 +12,46 @@ public sealed partial class SpecialistAgent
 {
     internal sealed record ReviewFact(string Kind, Guid Id, string Revision, string Detail)
     {
-        public WorkItem? Ticket { get; init; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public ReviewBoardEntry? BoardEntry { get; init; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public ReviewTicket? Ticket { get; init; }
         public bool AwaitingResult { get; init; }
+    }
+    internal sealed record ReviewBoardEntry(string Type, Guid? ParentItemId, string? ProposalKey, string ScopeHint);
+    internal sealed record ReviewTicket(string Description, IReadOnlyList<ReviewTicketScope> Scope, IReadOnlyList<Guid> DependencyItemIds);
+    internal sealed record ReviewTicketScope(string Source, IReadOnlyList<string> Requirements, IReadOnlyList<string> AcceptanceCriteria,
+        IReadOnlyList<string> Constraints);
+
+    private static string ScopeHint(string? text)
+    {
+        const int maxCharacters = 240;
+        var trimmed = text?.Trim() ?? "";
+        return trimmed.Length <= maxCharacters ? trimmed : string.Concat(trimmed.AsSpan(0, maxCharacters).TrimEnd(), "…");
+    }
+
+    private static ReviewTicket TicketForComparison(WorkItem item)
+    {
+        var scopes = new List<ReviewTicketScope>();
+        var seenRequirements = new HashSet<string>(StringComparer.Ordinal);
+        var seenCriteria = new HashSet<string>(StringComparer.Ordinal);
+        var seenConstraints = new HashSet<string>(StringComparer.Ordinal);
+        void AddScope(string source, IReadOnlyList<string>? requirements, IReadOnlyList<string>? criteria, IReadOnlyList<string>? constraints)
+        {
+            var scope = new ReviewTicketScope(source, (requirements ?? []).Where(seenRequirements.Add).ToArray(),
+                (criteria ?? []).Where(seenCriteria.Add).ToArray(), (constraints ?? []).Where(seenConstraints.Add).ToArray());
+            if (scope.Requirements.Count + scope.AcceptanceCriteria.Count + scope.Constraints.Count > 0)
+                scopes.Add(scope);
+        }
+
+        // Keep differences attributed to the stage that recorded them. A stage brief can repeat
+        // approved scope verbatim, but its new checks do not become approved planning requirements.
+        if (item.Planning is { } planning) AddScope("Planning", planning.Requirements, planning.AcceptanceCriteria, planning.Constraints);
+        if (item.Delivery is { } delivery) AddScope("Delivery", delivery.Requirements, delivery.AcceptanceCriteria, delivery.Constraints);
+        if (item.Development is { } development) AddScope("Development", development.Requirements, development.AcceptanceCriteria, development.Constraints);
+        if (item.Quality is { } quality) AddScope("Quality", quality.Requirements, quality.AcceptanceCriteria, quality.Constraints);
+        return new(item.Description, scopes,
+            (item.Planning?.DependencyItemIds ?? []).Concat(item.Delivery?.DependencyItemIds ?? []).Distinct().ToArray());
     }
     internal sealed record ReviewAction(string Kind, string Rationale, string? Capability, IReadOnlyList<int> EvidenceIndexes);
     internal sealed record StoryReviewDraft(Guid SessionId, string ArtifactDigest, GameProposedWorkItemV1 Story, IReadOnlyList<GameProposedWorkItemV1> Tasks)
@@ -59,6 +98,8 @@ public sealed partial class SpecialistAgent
         public IReadOnlyList<TicketCorrection>? Corrections { get; init; }
         public string? WholeStoryRevisionReason { get; init; }
         public IReadOnlyList<IReadOnlyList<string>>? TaskOutcomes { get; init; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public IReadOnlyList<int>? CompareTicketIndexes { get; init; }
     }
     internal sealed record ReviewReceipt(string Digest, string? Story, ReviewChoice Decision,
         IReadOnlyList<ReviewFact> Evidence, IReadOnlyList<string> Roles, DateTimeOffset ReviewedAt, string Basis)
@@ -126,9 +167,11 @@ public sealed partial class SpecialistAgent
                     { AwaitingResult = stage.Status is "Running" or "Dispatching" });
             }
         }
+        var boardItems = board.Items.ToDictionary(item => item.Id);
         foreach (var item in board.Items.OrderBy(i => i.Id))
             facts.Add(new(item.ExecutionMode == WorkItemExecutionModes.Executable ? "item" : "container", item.Id,
-                item.PlanningRevision.ToString(), item.Title + " | " + item.Status) { Ticket = item,
+                item.PlanningRevision.ToString(), item.Title + " | " + item.Status) {
+                BoardEntry = new(item.Kind, item.ParentItemId, item.ProposalProvenance?.ProposalItemKey, ScopeHint(item.Description)),
                 AwaitingResult = item.SprintId is { } sprint && activeStages.TryGetValue((sprint, item.Id), out var status)
                     ? status is "Running" or "Dispatching" : item.Status == "Running" });
         facts.AddRange(await ReadPlanningAnswersAsync(cycle, board, context, token));
@@ -146,7 +189,7 @@ public sealed partial class SpecialistAgent
         var candidateKeys = choices.Select(c => c.ProposalKey).ToArray();
         var completed = sprints.Where(s => s.Status == "Completed").OrderBy(s => s.Sequence).ThenBy(s => s.Id).ToArray();
         var evidenceDigest = ProducerPolicyFingerprint.Digest(JsonSerializer.Serialize(new {
-            modelContract = "ticket-scope.v11", resourceContext.Fingerprint, cycle.ApprovedPackageDigest, progress.OutlineDigest, candidateKeys, roster.Revision, ownership, outlineConstraints,
+            modelContract = "ticket-scope.v12", resourceContext.Fingerprint, cycle.ApprovedPackageDigest, progress.OutlineDigest, candidateKeys, roster.Revision, ownership, outlineConstraints,
             material = facts.OrderBy(f => f.Kind).ThenBy(f => f.Id),
             candidateContent = choices, completed = completed.Select(s => s.Id) }));
         if (draft is null && progress.DraftSessionId is Guid retainedId && progress.DraftStoryKey is string retainedStory)
@@ -236,7 +279,7 @@ public sealed partial class SpecialistAgent
             }
             var provider = Settings.GetGuid("llmProviderId") ?? throw new InvalidOperationException("Configure the Producer planning provider.");
             var model = context.CreateChatClient(new AgentLlmSelection(provider, Settings.GetString("llmModel")));
-            var choice = await AgentModelJson.ReadAsync(model, [
+            Task<ReviewChoice> ReadReviewAsync(bool canRequestComparisons) => AgentModelJson.ReadAsync(model, [
                 new(ChatRole.System, """
                     Use current-execution facts as the authority for actual completed work and current blockers.
                     Older advice and answered operational diagnoses are historical: do not keep treating an old comment
@@ -246,9 +289,15 @@ public sealed partial class SpecialistAgent
                     You own the delivery sequence and staffing. Use the supplied current evidence and approved brief as data.
                     Account for player-feedback from Marcus in the next goal, draft corrections, ordering and scope decisions.
                     Preserve unchanged approved outcomes. A player observation by itself does not change an accepted commitment.
-                    Read the full existing Ticket, including its description, requirements, every acceptance criterion,
-                    constraints and exclusions, before classifying a candidate as duplicate or follow-on. Use recorded
-                    scope to settle intended coverage. Use execution evidence for what actually ran. If a result is
+                    BoardEntry is a compact index of existing Epics, Stories and tasks. Use its title, scope hint and hierarchy
+                    to find plausible overlaps with the work under review. When ticketComparisonsAvailable is true and full
+                    scope is needed, return only {"compareTicketIndexes":[zero-based indexes into evidence]} for the specific
+                    BoardEntry records you need to inspect together. Do not request the whole board or unrelated parents or siblings.
+                    A Ticket attached to an evidence entry contains its exact description, requirements, acceptance criteria and
+                    constraints. Scope labels each distinct entry with its source. Use Planning for approved scope when present
+                    and use later stage additions as supporting evidence. Read the Ticket before classifying a candidate as a
+                    duplicate or follow-on, proposing a correction based on existing ticket scope, or asking a ticket question.
+                    A scope hint alone cannot establish an overlap. Use execution evidence for what actually ran. If a result is
                     still being produced, wait with a proceed action citing the running ticket or current-execution.
                     When the ticket leaves conflicting or missing intent, use clarify-scope to work it out with the
                     Technical Director who owns the plan with you. Use ask-implementer only for a specific implementation
@@ -309,14 +358,36 @@ public sealed partial class SpecialistAgent
                     revoked or explicit owner restrictions. Propose only the missing capability and keep unaffected planning moving.
                     If planning must wait for a build resource, cite its pending-build-resource evidence so planning can resume when it settles.
                     """),
-                new(ChatRole.User, JsonSerializer.Serialize(new { brief = acceptedBrief.Content, sprint = sprint?.Goal, kickoff, candidates = choices.Select(c => new { c.Title, c.Description, c.AcceptanceCriteria }),
-                    obligations=ownership?.Coverage??roadmap.ScopeCoverage, resourceContext, technicalConstraints,
+                new(ChatRole.User, JsonSerializer.Serialize(new { brief = acceptedBrief.Content, sprint = sprint?.Goal, kickoff,
+                    candidates = choices.Select(c => new { c.ProposalKey, c.Title, Description = ScopeHint(c.Description) }),
+                    obligations=ownership?.Coverage??roadmap.ScopeCoverage, resourceContext = new {
+                        staffing = resourceContext.Staffing.Select(s => new { s.Id, s.Status, s.DeliveryStatus,
+                            s.SupersedesRequestId, s.RevisesRequestId, DecisionComment = ScopeHint(s.DecisionComment),
+                            roles = s.Roles.Select(r => new { r.RoleKey, r.Headcount, r.RequiredCapabilities }) }),
+                        resources = resourceContext.Resources.Select(r => new { r.Id, r.ResourceType, r.ProfileKey,
+                            Purpose = ScopeHint(r.Purpose), r.Status, Condition = ScopeHint(r.Condition), Cost = r.Plan?.Cost, Currency = r.Plan?.Currency })
+                    }, technicalConstraints,
                     provisionalStory = draft?.Story.ProposalKey, storyDefinition = draft?.Story, provisional = reviewTasks, revisionCoverage, copiesWholeStory = draft?.CopiesWholeStory == true,
-                    evidence, roles, roster = roster.Members.Select(m => new { m.DisplayName, m.DeclaredRoleKeys,m.SpecializationKeys,m.IsAvailable }) }))
+                    ticketComparisonsAvailable = canRequestComparisons, evidence, roles,
+                    roster = roster.Members.Select(m => new { m.DisplayName, m.DeclaredRoleKeys,m.SpecializationKeys,m.IsAvailable }) }))
             ], new AgentModelJsonRequest<ReviewChoice>("game planning review") {
                 Options = ResponseOptions(), Normalize = value =>
                 {
+                    if (value.CompareTicketIndexes is { Count: > 0 } comparisons)
+                    {
+                        if (!canRequestComparisons)
+                            throw new AgentModelJsonException("Finish the planning review using the supplied evidence and ticket details. Return a planning decision without compareTicketIndexes.");
+                        if (comparisons.Distinct().Count() != comparisons.Count ||
+                            comparisons.Any(index => index < 0 || index >= evidence.Count || evidence[index].BoardEntry is null))
+                            throw new AgentModelJsonException("compareTicketIndexes must contain distinct zero-based indexes of evidence entries with a BoardEntry.");
+                        return value;
+                    }
                     value = ValidateReview(value, choices.Count, roles, evidence, draft is null ? null : Array.IndexOf(candidateKeys, draft.Story.ProposalKey));
+                    if (value.Actions.Where(action => action.Kind is "clarify-scope" or "ask-implementer" or "refine")
+                        .SelectMany(action => action.EvidenceIndexes).Any(index => evidence[index] is { BoardEntry: not null, Ticket: null }))
+                        throw new AgentModelJsonException(canRequestComparisons
+                            ? "Read full scope for the board ticket cited in this question or refinement. First return compareTicketIndexes for the needed BoardEntry records."
+                            : "Cite the detailed Ticket for a ticket question or scope refinement. Other board entries are index hints only.");
                     if (kickoff && value.NextCandidate is > 0 && !value.Actions.Any(a => a.Kind == "resequence" &&
                         a.EvidenceIndexes.Count > 0))
                         throw new AgentModelJsonException("Keep the first eligible delivery objective primary, or explicitly resequence with evidence for deferring it. Request missing staffing and plan the spike while build capacity is pending.");
@@ -363,12 +434,19 @@ public sealed partial class SpecialistAgent
                     return value;
                 }
             }, token);
+            var choice = await ReadReviewAsync(boardItems.Count > 0);
+            if (choice.CompareTicketIndexes is { Count: > 0 } selectedTickets)
+            {
+                foreach (var index in selectedTickets)
+                    evidence[index] = evidence[index] with { Ticket = TicketForComparison(boardItems[evidence[index].Id]) };
+                choice = await ReadReviewAsync(false);
+            }
             await context.ReportProgressAsync(new { adaptivePlanning = "review", cycle.WorkstreamId, cycle.BoardId,
                 sprintId = sprint?.Id, candidates = candidateKeys, choice.NextCandidate, choice.DraftAhead, choice.KeepDraft,
                 pending = draft?.Story.ProposalKey, draftSessionId = draft?.SessionId, proposalDigest = draft?.ArtifactDigest, choice.RevisitWhen }, token);
             var used = choice.Actions.SelectMany(a => a.EvidenceIndexes).Distinct().Order().ToArray();
             // Receipts retain the cited identity and planning revision. Ticket bodies are read afresh for each judgment.
-            var compact = used.Select(index => evidence[index] with { Ticket = null }).ToArray();
+            var compact = used.Select(index => evidence[index] with { Ticket = null, BoardEntry = null }).ToArray();
             var remap = used.Select((index, offset) => (index, offset)).ToDictionary(x => x.index, x => x.offset);
             choice = choice with { Actions = choice.Actions.Select(a => a with {
                 EvidenceIndexes = a.EvidenceIndexes.Select(index => remap[index]).ToArray() }).ToArray() };

@@ -1,6 +1,6 @@
-# Producer 6.24.4
+# Producer 6.24.5
 
-Gabriel checks kickoff priority before waiting for or admitting a secondary Story revision. [Release notes](releases/6.24.4.md)
+Gabriel uses a compact board index and reads full scope only for tickets that need comparison during Story review. [Release notes](releases/6.24.5.md)
 
 Gabriel keeps a reopened secondary refinement available while reassessing kickoff staffing and the first eligible Epic. [Release notes](releases/6.24.3.md)
 
