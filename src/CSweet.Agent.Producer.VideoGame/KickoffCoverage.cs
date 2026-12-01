@@ -63,7 +63,7 @@ public sealed partial class SpecialistAgent
             (r.Status == "Approved" || r.Status == "Pending" && r.WorkstreamId == handoff.WorkstreamId))
             .Select(r => new { r.Id, r.Status, r.Roles }).OrderBy(r => r.Id).ToArray();
         var feedback = StaffingReviews.NeedsRevision(latest) ? latest : null;
-        var assessmentKey = AgentOperatingStateKey.Create("producer-kickoff-assessment.v3", new { handoff.WorkstreamId,
+        var assessmentKey = AgentOperatingStateKey.Create("producer-kickoff-assessment.v4", new { handoff.WorkstreamId,
             handoff.RevisionDigest, roster.TeamId, roster.Revision, roles, correction, approachingWork,
             contract = OwnershipContractRevision, provider = Settings.GetGuid("llmProviderId"), model = Settings.GetString("llmModel"),
             approved = active.Where(r => r.Status == "Approved").Select(r => r.Id), feedback = feedback?.Id });
@@ -79,7 +79,7 @@ public sealed partial class SpecialistAgent
                 return await AgentModelJson.ReadAsync(client, [
                     new(ChatRole.System, """
                         Assess current capacity against this accepted game brief. Explain what must be done next,
-                        who can do it, and which capability gaps warrant a hire now. Consider interaction complexity,
+                        who can do it, and which capability gaps warrant a hire now. A spike requiring a runnable proof needs an implementer as well as a technical planner. Request missing engineering for that proof when it is the approaching delivery objective, even while the build environment is being certified. A recommendation-only spike can be covered by a qualified technical planner. Consider interaction complexity,
                         reuse, a bounded contribution, and deferral. No default team composition. The production
                         workflow needs a qualified technical planning participant for its feasibility and decomposition
                         handoff; independent QA will be needed for acceptance. Neither fact justifies unrelated hires.

@@ -1,6 +1,6 @@
-# Producer 6.24.0
+# Producer 6.24.1
 
-Gabriel nominates playable builds, assesses CEO feedback against sprint and roadmap commitments, and requests owner direction for material changes. [Release notes](releases/6.24.0.md)
+Kickoff planning prioritizes the first delivery objective and its staffing. [Release notes](releases/6.24.1.md)
 
 Gabriel checks whether newly supplied evidence resolves a specialist's blocker and queues a retry for the same assignment. [Release notes](releases/6.23.29.md)
 

@@ -141,10 +141,12 @@ public sealed partial class SpecialistAgent
         foreach (var build in resourceContext.Resources.Where(r => r.ResourceType == ResourceCapabilities.BuildToolchain &&
             r.Status is "Preparing" or "PendingApproval" or "Approved" or "Installing" or "Certifying" or "WaitingDependency").OrderBy(r => r.Id))
             facts.Add(new("pending-build-resource", build.Id, build.Revision.ToString(), $"{build.ProfileKey} | {build.Status} | {build.Purpose}"));
+        var kickoff = progress.DetailedStoryKeys.Count == 0 && draft is null &&
+            !board.Items.Any(i => i.ExecutionMode == WorkItemExecutionModes.Executable);
         var candidateKeys = choices.Select(c => c.ProposalKey).ToArray();
         var completed = sprints.Where(s => s.Status == "Completed").OrderBy(s => s.Sequence).ThenBy(s => s.Id).ToArray();
         var evidenceDigest = ProducerPolicyFingerprint.Digest(JsonSerializer.Serialize(new {
-            modelContract = "ticket-scope.v9", resourceContext.Fingerprint, cycle.ApprovedPackageDigest, progress.OutlineDigest, candidateKeys, roster.Revision, ownership, outlineConstraints,
+            modelContract = "ticket-scope.v10", resourceContext.Fingerprint, cycle.ApprovedPackageDigest, progress.OutlineDigest, candidateKeys, roster.Revision, ownership, outlineConstraints,
             material = facts.OrderBy(f => f.Kind).ThenBy(f => f.Id),
             candidateContent = choices, completed = completed.Select(s => s.Id) }));
         if (draft is null && progress.DraftSessionId is Guid retainedId && progress.DraftStoryKey is string retainedStory)
@@ -192,7 +194,7 @@ public sealed partial class SpecialistAgent
         {
             var scope = new[] { draft.Story.ProposalKey, draft.Story.ParentProposalKey };
             admissionKey = "game-draft-admission:" + ProducerPolicyFingerprint.Digest(JsonSerializer.Serialize(new {
-                modelContract = "draft-admission.v6", draft.SessionId, draft.ArtifactDigest, story = draft.Story.ProposalKey,
+                modelContract = "draft-admission.v7", draft.SessionId, draft.ArtifactDigest, story = draft.Story.ProposalKey,
                 cycle.ApprovedPackageDigest, progress.OutlineDigest, candidateKeys,
                 tickets = board.Items.Where(i => i.ProposalProvenance is { } p && (scope.Contains(p.ProposalItemKey) ||
                     draft.Tasks.Any(t => t.ProposalKey == p.ProposalItemKey))).OrderBy(i => i.Id).Select(i => new { i.Id, i.PlanningRevision }),
@@ -264,7 +266,7 @@ public sealed partial class SpecialistAgent
                     Use an empty list for the normal single draft. Narrow or suspend drafting when uncertainty is high.
                     Give a short feelSummary with actual build reference or prerequisite progress, how to try it, attributed observations
                     and remaining hypotheses. Never invent human playtests, build links or observations. Report a research-only sprint honestly.
-                    The Technical Director owns engine, language and library decisions within approved scope. For the first sprint, schedule an engineer to set up the selected stack and run the smallest playable slice from a clean checkout. Include its package lock when applicable. A missing setup artifact is work for that sprint. Return an incomplete brief to Victor once with the specific missing deliverable.
+                    The Technical Director owns engine, language and library decisions within approved scope. At kickoff, keep the first dependency-eligible roadmap objective primary. A later choice needs a resequence action citing evidence explaining why the earlier objective should move. Plan the technical spike and request its missing implementer while certification is pending. Independent brief review can proceed as secondary work. If review is a real prerequisite, select it first. For the first runnable deliverable, schedule an engineer to set up the selected stack and run its smallest approved slice from a clean checkout. Include its package lock when applicable. A missing setup artifact is work for that sprint. Return an incomplete brief to Victor once with the specific missing deliverable.
                     technicalConstraints are from the Technical Director's proposal. A build-environment fact selects a certified provider for operations such as packaging or testing. A recipe name does not select the game's runtime library. Respect actual build inputs and explicit business constraints. When the provider needs additional tooling, plan that integration separately from the game's runtime dependencies. Scoped consultation is advice and cannot supersede a recorded technical choice. Cite a concrete unmet requirement or finding when requesting revision.
                     For ticket-specific returns give corrections [{ticketIndex,reason}] using zero-based positions in provisional and one actionable correction per affected ticket.
                     On a focused revision, revisionCoverage.allTickets is the complete proposed plan, including retained tickets with their previously reviewed outcomes.
@@ -307,7 +309,7 @@ public sealed partial class SpecialistAgent
                     revoked or explicit owner restrictions. Propose only the missing capability and keep unaffected planning moving.
                     If planning must wait for a build resource, cite its pending-build-resource evidence so planning can resume when it settles.
                     """),
-                new(ChatRole.User, JsonSerializer.Serialize(new { brief = acceptedBrief.Content, sprint = sprint?.Goal, candidates = choices.Select(c => new { c.Title,c.Description }),
+                new(ChatRole.User, JsonSerializer.Serialize(new { brief = acceptedBrief.Content, sprint = sprint?.Goal, kickoff, candidates = choices.Select(c => new { c.Title, c.Description, c.AcceptanceCriteria }),
                     obligations=ownership?.Coverage??roadmap.ScopeCoverage, resourceContext, technicalConstraints,
                     provisionalStory = draft?.Story.ProposalKey, storyDefinition = draft?.Story, provisional = reviewTasks, revisionCoverage, copiesWholeStory = draft?.CopiesWholeStory == true,
                     evidence, roles, roster = roster.Members.Select(m => new { m.DisplayName, m.DeclaredRoleKeys,m.SpecializationKeys,m.IsAvailable }) }))
@@ -315,6 +317,9 @@ public sealed partial class SpecialistAgent
                 Options = ResponseOptions(), Normalize = value =>
                 {
                     value = ValidateReview(value, choices.Count, roles, evidence, draft is null ? null : Array.IndexOf(candidateKeys, draft.Story.ProposalKey));
+                    if (kickoff && value.NextCandidate is > 0 && !value.Actions.Any(a => a.Kind == "resequence" &&
+                        a.EvidenceIndexes.Count > 0))
+                        throw new AgentModelJsonException("Keep the first eligible delivery objective primary, or explicitly resequence with evidence for deferring it. Request missing staffing and plan the spike while build capacity is pending.");
                     if (revisionCoverage != null && value.Disposition == "refine" && string.IsNullOrWhiteSpace(value.DraftRevisionReason))
                         throw new AgentModelJsonException("For this returned Story, check the complete allTickets list and give a draftRevisionReason and ticket corrections. The limited set of full briefs does not remove retained tickets.");
                     if (value.KeepDraft && draft?.CopiesWholeStory == true && string.IsNullOrWhiteSpace(value.SingleDeliverableReason))
