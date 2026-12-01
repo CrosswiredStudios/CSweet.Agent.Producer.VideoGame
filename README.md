@@ -1,4 +1,6 @@
-# Producer 6.24.2
+# Producer 6.24.3
+
+Gabriel keeps a reopened secondary refinement available while reassessing kickoff staffing and the first eligible Epic. [Release notes](releases/6.24.3.md)
 
 Gabriel reassesses exhausted kickoff planning after an update to the refinement contract. [Release notes](releases/6.24.2.md)
 

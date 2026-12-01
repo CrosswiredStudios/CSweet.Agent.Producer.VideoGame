@@ -60,14 +60,16 @@ public sealed partial class SpecialistAgent
         var directory = await context.Platform.PersonalTodo.ListAsync(token);
         foreach (var item in directory.Boards.Where(b => b.OwnerOrganizationUserId == owner).SelectMany(b => b.Items))
         {
-            if (item.ArchivedAt is not null || item.Status != PersonalTodoStatuses.Blocked ||
+            if (item.ArchivedAt is not null || item.Status is not (PersonalTodoStatuses.Blocked or PersonalTodoStatuses.Running) ||
                 item.BlockReason?.StartsWith("Repeated issue:", StringComparison.Ordinal) == true ||
                 item.WorkContext?.WorkstreamId is not Guid project || !state.AcceptedHandoffs.TryGetValue(project, out var handoff) ||
                 !state.PlanningCycles.TryGetValue(project, out var cycle) || cycle.TechnicalDirectorSessionId is not Guid session ||
                 cycle.BoardId != item.WorkContext.BoardId || cycle.TeamId != item.WorkContext.TeamId ||
                 cycle.PlanningFingerprint != item.WorkContext.SourceFingerprint) continue;
 
-            if (item.BlockReason?.StartsWith(ExhaustedRefinement, StringComparison.Ordinal) == true &&
+            if ((item.BlockReason?.StartsWith(ExhaustedRefinement, StringComparison.Ordinal) == true ||
+                 item.Status == PersonalTodoStatuses.Running && item.Wait is { Dependency: null } &&
+                 cycle.Progressive?.FailedStorySessionId == cycle.Progressive?.RefinementSessionId) &&
                 item.CorrelationId == $"{PlanningCommitmentPrefix}{project:N}:{cycle.PlanningFingerprint}" &&
                 cycle.Progressive is { StoryRetries: > 5, FailedStorySessionId: not null })
             {

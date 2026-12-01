@@ -119,6 +119,25 @@ public sealed partial class SpecialistAgent
             }
             valid.Add(attempt);
         }
+        // Installation recovery can reopen a previously exhausted coordination before
+        // the Producer wakes. Its transport status does not establish kickoff priority.
+        if (failedAttempt is { Scope.Adaptive: true } retained && progress.StoryRetries > 5 &&
+            progress.DetailedStoryKeys.Count == 0 && progress.LastPublishedSessionId is null &&
+            progress.DraftSessionId is null && retained.Session.Status != "Cancelled" &&
+            (!retained.Request.Payload.TryGetProperty("refinementContract", out var savedContract) || savedContract.GetString() != OwnershipContractRevision) &&
+            OwnershipCandidates(SuccessorCandidates(outline.DeliveryItems, progress.DetailedStoryKeys.ToHashSet()),
+                outline.DeliveryItems, ownership).FirstOrDefault() is { } primary && primary.ProposalKey != retained.Scope.StoryKey)
+        {
+            if (valid.Count > 1) return new(progress, Blocker: MissingStoryAttempts);
+            var secondary = valid.FirstOrDefault() ?? retained;
+            var storyKey = secondary.Scope.StoryKey!;
+            var drafts = new Dictionary<string, ProvisionalStory>(progress.AdditionalDrafts);
+            if (valid.Count == 1 || secondary.Session.Status is "Active" or "Summarizing")
+                drafts[storyKey] = new(secondary.Session.Id, secondary.Scope.DraftBasis!,
+                    secondary.Scope.ReviewDirectionsDigest ?? secondary.Scope.DirectionsDigest, outline.ProposalDigest);
+            return new(progress with { StoryRetries = 0, StoryRetryReason = null, FailedStorySessionId = null,
+                PendingStoryKey = null, RefinementSessionId = null, AdmissionReviewBasis = null, AdditionalDrafts = drafts });
+        }
         if (valid.Count == 1)
             return new(progress with { RefinementSessionId = valid[0].Session.Id, PendingStoryKey = valid[0].Scope.StoryKey });
         if (valid.Count > 1 || failedAttempt is null && matches.Count != 1)

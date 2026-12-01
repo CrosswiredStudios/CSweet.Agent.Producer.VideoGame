@@ -247,7 +247,8 @@ public sealed partial class SpecialistAgent
             // preceded it. Re-read the later, exactly bound draft through normal admission.
             if (RetainedReviewSession(progress, directionReview?.ReviewedDirectionsDigest ?? evidence.DirectionsDigest) is Guid reviewedDraft)
                 progress = progress with { RefinementSessionId = reviewedDraft, PendingStoryKey = progress.DraftStoryKey };
-            else if (progress.StoryRetries > 0 && progress.PendingStoryKey is null)
+            else if (progress.StoryRetries > 0 && (progress.PendingStoryKey is null ||
+                progress.StoryRetries > 5 && progress.FailedStorySessionId is Guid failed && failed == progress.RefinementSessionId))
             {
                 var recovery = await RecoverStoryRequestAsync(boardId, cycle, outlineSession, evidence, outline, progress,
                     directionReview?.ReviewedDirectionsDigest ?? evidence.DirectionsDigest, ownership, context, token);
