@@ -748,7 +748,9 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase
                 {
                     return await context.Platform.PersonalTodo.RequeueAsync(
                         new RequeuePersonalTodoItemRequest(existing.Id, existing.Revision,
-                            $"producer-requeue:{existing.Id:N}:{existing.Revision}:{workContext.SourceFingerprint}"), cancellationToken);
+                            $"producer-requeue:{existing.Id:N}:{existing.Revision}:{workContext.SourceFingerprint}")
+                        { ReconcileOnly = correlationId.StartsWith(PlanningCommitmentPrefix, StringComparison.Ordinal) &&
+                            existing.BlockReason?.StartsWith(ExhaustedRefinement, StringComparison.Ordinal) == true }, cancellationToken);
                 }
                 catch (PlatformCapabilityException exception) when (exception.Code == PlatformCapabilityErrorCode.Conflict)
                 {

@@ -10,6 +10,62 @@ namespace CSweet.Agent.Producer.VideoGame.Tests;
 public sealed partial class ProgressivePlanningTests
 {
     [Theory]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public async Task Exhausted_refinement_recovers_once_per_contract(bool legacy, bool targeted)
+    {
+        var f = new Fixture(adaptive: true);
+        var first = await f.Review(null);
+        var failed = f.Refinement!;
+        var turn = failed.Turns.Single();
+        var payload = JsonNode.Parse(turn.Artifact!.Payload.GetRawText())!;
+        var scope = payload["progressivePlanning"]!.AsObject();
+        if (legacy) payload.AsObject().Remove("refinementContract");
+        const string oldBasis = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        scope["draftBasis"] = oldBasis;
+        string story = scope["storyKey"]!.ToString();
+        var draft = Guid.NewGuid();
+        if (targeted)
+        {
+            scope["previousDraft"] = draft;
+            scope["ticketCorrections"] = new JsonObject { ["task-2"] = "Preserve the interactive check." };
+            scope["previousDigest"] = "retained-digest";
+        }
+        const string diagnostic = "Leaf 2 cannot verify interactive evidence with browserVerification none; reassign the check.";
+        failed = failed with { Status = "Blocked", FinalSummary = diagnostic,
+            Turns = [turn with { Artifact = turn.Artifact with { Payload = JsonSerializer.SerializeToElement(payload) } }] };
+        f.Refinement = failed;
+        f.Runtime.RegisterCapability<ListAgentCoordinationRequest, AgentCoordinationSessions>(
+            CommunicationCapabilities.CoordinationList, (_, _) => Task.FromResult(new AgentCoordinationSessions([]) { Contributions = new([failed.Id], null) }));
+        var saved = first.Progress with { RefinementSessionId = null, PendingStoryKey = null, FailedStorySessionId = failed.Id,
+            StoryRetries = 6, StoryRetryReason = diagnostic, AcceptedBases = new Dictionary<string, string> { [story] = oldBasis } };
+        var result = await f.Review(saved);
+        if (!legacy)
+        {
+            Assert.Contains(diagnostic, result.Blocker);
+            Assert.Single(f.Starts);
+            return;
+        }
+        Assert.Null(result.Blocker);
+        Assert.Equal(0, result.Progress.StoryRetries);
+        Assert.Equal(2, f.Starts.Count);
+        var next = f.Starts.Last().Artifact!.Payload.GetProperty("progressivePlanning");
+        Assert.Equal(SpecialistAgent.OwnershipContractRevision, f.Starts.Last().Artifact!.Payload.GetProperty("refinementContract").GetString());
+        Assert.NotEqual(oldBasis, next.GetProperty("draftBasis").GetString());
+        if (targeted)
+        {
+            Assert.Equal(draft, next.GetProperty("previousDraft").GetGuid());
+            Assert.Equal("retained-digest", next.GetProperty("previousDigest").GetString());
+            Assert.Equal("Preserve the interactive check.", next.GetProperty("ticketCorrections").GetProperty("task-2").GetString());
+        }
+        f.CompleteRefinement();
+        var admitted = await f.Review(result.Progress);
+        Assert.NotNull(admitted.Session);
+        Assert.Contains(story, admitted.Progress.DetailedStoryKeys);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task Brickfall_unusable_dependency_pin_returns_to_its_technical_owner_before_admission(bool legacyRetryBlocked)

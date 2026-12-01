@@ -75,6 +75,7 @@ public sealed partial class SpecialistAgent
         var artifact = PlanningArtifact(cycle, members);
         var payload = JsonNode.Parse(artifact.Payload.GetRawText())!.AsObject();
         payload["progressivePlanning"] = JsonSerializer.SerializeToNode(request, ProgressiveJson);
+        if (request.Phase == "Story") payload["refinementContract"] = OwnershipContractRevision;
         if (request.Phase == "Story" && boardTitle is not null)
             payload["boardIncrement"] = JsonSerializer.SerializeToNode(new { key = request.StoryKey, title = boardTitle }, ProgressiveJson);
         return artifact with { Payload = JsonSerializer.SerializeToElement(payload) };
@@ -401,11 +402,11 @@ public sealed partial class SpecialistAgent
                     "Refine this increment against the approved Epic. State assumptions about pending prerequisites and how to verify them. This request grants no execution authority.",
                     ["The exact frozen scope outline is preserved.", "Only the requested Story is detailed.", "Every original criterion survives in execution/QA tasks."],
                     "Refine Story " + storyKey + " within the existing approved scope. Other Stories stay planned; no new creative approval or completed work is inferred. " + guidance,
-                    BoundedMutationKey("progressive-story:" + evidence.ScopeKey + ":" + evidence.OutlineDigest + ":" + storyKey + (evidence.Adaptive ? ":" + draftBasis + ":" + parentDigest : "") + RegenerationSuffix(progress.StoryRetries)),
+                    BoundedMutationKey("progressive-story:" + OwnershipContractRevision + ":" + evidence.ScopeKey + ":" + evidence.OutlineDigest + ":" + storyKey + (evidence.Adaptive ? ":" + draftBasis + ":" + parentDigest : "") + RegenerationSuffix(progress.StoryRetries)),
                     ProgressiveRequestArtifact(cycle, members, request, title)), token);
             }
             string BasisFor(string storyKey) => ProducerPolicyFingerprint.Digest(JsonSerializer.Serialize(new {
-                evidence.OutlineDigest, current.ProposalDigest, review = assessment?.Basis, direction, next = storyKey }));
+                refinementContract = OwnershipContractRevision, evidence.OutlineDigest, current.ProposalDigest, review = assessment?.Basis, direction, next = storyKey }));
             var extras = new Dictionary<string, ProvisionalStory>(progress.AdditionalDrafts);
             if (progress.DraftStoryKey is string former && former != next && progress.DraftSessionId is Guid previous &&
                 progress.DraftDirection is string previousDirection && progress.DraftBasis is string previousBasis)

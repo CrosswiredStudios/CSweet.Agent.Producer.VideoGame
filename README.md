@@ -1,6 +1,6 @@
-# Producer 6.24.1
+# Producer 6.24.2
 
-Kickoff planning prioritizes the first delivery objective and its staffing. [Release notes](releases/6.24.1.md)
+Gabriel reassesses exhausted kickoff planning after an update to the refinement contract. [Release notes](releases/6.24.2.md)
 
 Gabriel checks whether newly supplied evidence resolves a specialist's blocker and queues a retry for the same assignment. [Release notes](releases/6.23.29.md)
 

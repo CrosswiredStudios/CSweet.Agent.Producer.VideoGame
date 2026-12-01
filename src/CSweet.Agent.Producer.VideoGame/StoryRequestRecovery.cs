@@ -10,6 +10,7 @@ public sealed partial class SpecialistAgent
 {
     private sealed record StoryAttempt(AgentCoordinationSession Session, AgentCoordinationArtifact Request, ProgressiveRequest Scope);
     internal const string MissingStoryAttempts = "The board manager must reconcile the original Story request and its competing or missing source-bound attempts.";
+    internal const string ExhaustedRefinement = "The Technical Director and board manager must resolve the repeated refinement failure: ";
 
     internal static async Task<string?> ReconcileRecoveryDirectionAsync(GameProductionPlanningCycleV1 cycle,
         ProducerAcceptedHandoff handoff, StoryReviewDraft draft,
@@ -133,15 +134,44 @@ public sealed partial class SpecialistAgent
                 outline.DeliveryItems, ownership).All(x => x.ProposalKey != story))
             return new(progress); // Reread changed direction and scoped holds through the ordinary planning review.
         var replaceRejectedDraft = previous.Scope.Adaptive && rejected.HasValue;
+        // Reassess an exhausted first choice under the installed planning rules. A
+        // completed draft, an explicit ticket correction, or a later increment has
+        // its own admission authority and must continue on its original path.
+        var upgradedAttempt = progress.StoryRetries > 5 &&
+            (!previous.Request.Payload.TryGetProperty("refinementContract", out var contract) || contract.GetString() != OwnershipContractRevision) &&
+            previous.Scope.Adaptive && previous.Session.Status is "Failed" or "Blocked" && rejected is null;
+        if (upgradedAttempt && progress.DetailedStoryKeys.Count == 0 && progress.LastPublishedSessionId is null &&
+            previous.Scope.PreviousDraft is null && previous.Scope.TicketCorrections is null && progress.DraftSessionId is null)
+        {
+            var bases = new Dictionary<string, string>(progress.AcceptedBases);
+            bases.Remove(story);
+            return new(progress with { StoryRetries = 0, StoryRetryReason = null, FailedStorySessionId = null,
+                PendingStoryKey = null, RefinementSessionId = null, AdmissionReviewBasis = null, AcceptedBases = bases });
+        }
         // An old Producer could exhaust its budget replaying the very same sealed draft.
         // Permit its first distinct correction. A corrected request carries the receipt on every replay.
-        if (progress.StoryRetries > 5 && (!replaceRejectedDraft || previous.Request.Payload.TryGetProperty("rejectedDraftDigest", out _)))
-            return new(progress, Blocker: "The Technical Director and board manager must resolve the repeated refinement failure: " + progress.StoryRetryReason);
+        if (!upgradedAttempt && progress.StoryRetries > 5 && (!replaceRejectedDraft || previous.Request.Payload.TryGetProperty("rejectedDraftDigest", out _)))
+            return new(progress, Blocker: ExhaustedRefinement + progress.StoryRetryReason);
         var request = previous.Request;
         var retryKey = $"story-recovery:{previous.Session.Id:N}:{progress.StoryRetries}";
         var reason = progress.StoryRetryReason;
         var acceptedBases = progress.AcceptedBases;
-        if (replaceRejectedDraft && rejected is { } unusable)
+        if (upgradedAttempt)
+        {
+            // Retain the Producer's exact correction and previous draft. Give the new
+            // implementation a fresh draft cache and a replay-stable coordination key.
+            var basis = ProducerPolicyFingerprint.Digest(JsonSerializer.Serialize(new {
+                previous.Scope.DraftBasis, contract = OwnershipContractRevision, previous.Session.Id }));
+            acceptedBases = new Dictionary<string, string>(acceptedBases) { [story] = basis };
+            var scope = previous.Scope with { DraftBasis = basis, AcceptedBases = acceptedBases };
+            var payload = JsonNode.Parse(request.Payload.GetRawText())!.AsObject();
+            payload["refinementContract"] = OwnershipContractRevision;
+            payload["progressivePlanning"] = JsonSerializer.SerializeToNode(scope, ProgressiveJson);
+            request = request with { Payload = JsonSerializer.SerializeToElement(payload) };
+            retryKey += ":" + basis;
+            progress = progress with { StoryRetries = 0, FailedStorySessionId = null, StoryRetryReason = null };
+        }
+        else if (replaceRejectedDraft && rejected is { } unusable)
         {
             var basis = ProducerPolicyFingerprint.Digest(JsonSerializer.Serialize(new {
                 previous.Scope.DraftBasis, rejectedSession = unusable.Attempt.Session.Id, unusable.Digest

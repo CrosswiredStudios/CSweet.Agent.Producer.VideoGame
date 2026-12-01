@@ -60,13 +60,23 @@ public sealed partial class SpecialistAgent
         var directory = await context.Platform.PersonalTodo.ListAsync(token);
         foreach (var item in directory.Boards.Where(b => b.OwnerOrganizationUserId == owner).SelectMany(b => b.Items))
         {
-            if (item.ArchivedAt is not null || !IsSettledPlanningBlock(item, item.CorrelationId ?? "") ||
-                item.BlockReason!.StartsWith("Repeated issue:", StringComparison.Ordinal) ||
+            if (item.ArchivedAt is not null || item.Status != PersonalTodoStatuses.Blocked ||
+                item.BlockReason?.StartsWith("Repeated issue:", StringComparison.Ordinal) == true ||
                 item.WorkContext?.WorkstreamId is not Guid project || !state.AcceptedHandoffs.TryGetValue(project, out var handoff) ||
                 !state.PlanningCycles.TryGetValue(project, out var cycle) || cycle.TechnicalDirectorSessionId is not Guid session ||
                 cycle.BoardId != item.WorkContext.BoardId || cycle.TeamId != item.WorkContext.TeamId ||
                 cycle.PlanningFingerprint != item.WorkContext.SourceFingerprint) continue;
 
+            if (item.BlockReason?.StartsWith(ExhaustedRefinement, StringComparison.Ordinal) == true &&
+                item.CorrelationId == $"{PlanningCommitmentPrefix}{project:N}:{cycle.PlanningFingerprint}" &&
+                cycle.Progressive is { StoryRetries: > 5, FailedStorySessionId: not null })
+            {
+                var changed = await PlanningContractChangedAtAsync(project, cycle.PlanningFingerprint, context, token);
+                if (changed > item.UpdatedAt)
+                    await RequeueReviewAsync(item, $"refinement-upgrade:{item.Id:N}:{item.Revision}:{OwnershipContractRevision}");
+                continue;
+            }
+            if (!IsSettledPlanningBlock(item, item.CorrelationId ?? "")) continue;
             var decisions = await context.Platform.ReadDecisionsAsync(new ReadDecisionRequest(WorkstreamId: project), token);
             var corrections = decisions.Where(d => IsPlanningDirection(d, project, handoff.RevisionDigest) &&
                 AppliesToBoard(d, cycle.BoardId) && d.Status == DecisionStatuses.Decided && d.UpdatedAt > item.UpdatedAt &&
@@ -83,10 +93,14 @@ public sealed partial class SpecialistAgent
 
             var fingerprint = ProducerPolicyFingerprint.Digest(JsonSerializer.Serialize(new { session, corrections }));
             if (!await AuthorizeContinuationRecoveryAsync(item, fingerprint, context, token)) continue;
+            await RequeueReviewAsync(item, $"planning-direction:{item.Id:N}:{fingerprint}");
+        }
+
+        async Task RequeueReviewAsync(PersonalTodoItem item, string key)
+        {
             try
             {
-                await context.Platform.PersonalTodo.RequeueAsync(new(item.Id, item.Revision,
-                    $"planning-direction:{item.Id:N}:{fingerprint}") { ReconcileOnly = true }, token);
+                await context.Platform.PersonalTodo.RequeueAsync(new(item.Id, item.Revision, key) { ReconcileOnly = true }, token);
             }
             catch (PlatformCapabilityException error) when (error.Code == PlatformCapabilityErrorCode.Conflict)
             {
