@@ -89,7 +89,7 @@ public sealed class BacklogRevisionRecoveryTests
         Assert.Single(revisions);
         Assert.Equal(oldItem.Id, item.Id);
         Assert.Equal(artifact.Digest, item.ProposalProvenance!.ArtifactDigest);
-        Assert.Equal("[NC-T-CONTENT-ENG] Updated content", item.Title);
+        Assert.Equal(proposal.Title, item.Title);
         Assert.Equal(proposal.Description, item.Description);
         Assert.Equal(proposal.AcceptanceCriteria, item.Planning!.AcceptanceCriteria);
         Assert.Equal(new[] { proposal.Description }, item.Planning.Requirements);

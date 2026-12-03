@@ -78,7 +78,10 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase
             if (request.Transcript.Any(t => t.SpeakerOrganizationUserId == request.Self.OrganizationUserId &&
                 t.Artifact?.Type == WorkContributions.RequestType && t.Artifact.Key.StartsWith("demo-advice:", StringComparison.Ordinal)))
                 return await ReceiveDemoAdviceAsync(request, context, cancellationToken);
-            return await WorkContributions.ReceiveAsync(request, context, cancellationToken);
+            var advice = await WorkContributions.InterpretAsync(request, context, AdviceModel, cancellationToken);
+            return advice is null
+                ? AgentCoordinationTurnResult.Blocked("Planning advice needs the expected specialist's complete answer and current accepted project sources.")
+                : AgentCoordinationTurnResult.Completed("Scoped planning advice received for reconciliation. Existing scope, staffing and execution approvals remain authoritative.");
         }
         if (request.Transcript.Any(t => t.SpeakerOrganizationUserId == request.Counterpart.OrganizationUserId &&
             t.Artifact?.Type == WorkContributions.RequestType))
@@ -1953,7 +1956,7 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase
                 var sourceSession = sourceIsTechnical ? technicalSession : designerSession;
                 var sourceArtifact = sourceIsTechnical ? technicalArtifact : designerArtifact;
                 var item = await context.Platform.Work.CreateItemAsync(new CreateWorkItemRequest(
-                    boardId, $"[{proposal.ProposalKey}] {proposal.Title}", proposal.Description,
+                    boardId, ProposalTitle(proposal.Title, proposal.ProposalKey), proposal.Description,
                     KindFor(proposal.WorkItemTypeKey), WorkPriorities.High, null,
                     proposal.ParentProposalKey is null ? null : byKey[proposal.ParentProposalKey].Id,
                     null, BoundedMutationKey($"producer-ticket:{cycle.WorkstreamId:N}:{proposal.ProposalKey}"))
@@ -2038,12 +2041,13 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase
                 JsonSerializer.Serialize(existing.Planning) == JsonSerializer.Serialize(planning)
                 ? existing.StageAssignments : RefreshAssignments(existing with { Planning = planning }, roster, cycle.ProfileDigest);
             var revisedOwner = revisedAssignments.SingleOrDefault(x => x.StageKey == "specialist-execution")?.OrganizationUserId;
-            if (existing.ParentItemId == parentId && existing.Title == $"[{proposal.ProposalKey}] {proposal.Title}" &&
+            var title = ProposalTitle(proposal.Title, proposal.ProposalKey);
+            if (existing.ParentItemId == parentId && ProposalTitle(existing.Title, proposal.ProposalKey) == title &&
                 existing.Description == proposal.Description && existing.ProposalProvenance?.ArtifactDigest == sourceArtifact.Digest &&
                 JsonSerializer.Serialize(existing.Planning) == JsonSerializer.Serialize(planning) &&
                 revisedAssignments.SequenceEqual(existing.StageAssignments)) continue;
             var revised = await context.Platform.Work.RevisePlanningAsync(new ReviseWorkItemPlanningRequest(
-                boardId, existing.Id, $"[{proposal.ProposalKey}] {proposal.Title}", proposal.Description, parentId, planning,
+                boardId, existing.Id, title, proposal.Description, parentId, planning,
                 existing.Revision, existing.PlanningRevision,
                 BoundedMutationKey($"producer-hierarchy:{cycle.PlanningFingerprint}:{sourceArtifact.Digest}:{proposal.ProposalKey}:planning-v2"))
             {
@@ -2112,6 +2116,14 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase
 
     private static string? ProposalKey(WorkItem item) =>
         item.TypeKey == "work.workflow-ticket.v1" ? null : item.ProposalProvenance?.ProposalItemKey ?? ExtractKey(item.Title);
+
+    private static string ProposalTitle(string title, string proposalKey)
+    {
+        var prefix = $"[{proposalKey}] ";
+        if (!title.StartsWith(prefix, StringComparison.Ordinal)) return title;
+        var remainder = title[prefix.Length..].TrimStart();
+        return remainder.Length == 0 ? title : remainder;
+    }
 
     private static string? ExtractKey(string title)
     {
