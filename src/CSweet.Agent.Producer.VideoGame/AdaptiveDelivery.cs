@@ -74,7 +74,7 @@ public sealed partial class SpecialistAgent
     private static async Task<ResourceChangeRequestResponse?> ProposeCoverageAsync(Guid workstreamId, Guid? boardId, AgentTeamContext roster,
         IReadOnlyList<WorkTechnicalDelegationRecommendation> requirements, AgentRuntimeContext context, CancellationToken token, string? acceptedBriefDigest = null, Guid? correctionOf = null, string? assessmentReason = null,
         bool reconcileCorrection = false, IReadOnlyDictionary<string, StaffingWorkDescription>? descriptions = null,
-        string? sprintScope = null)
+        string? sprintScope = null, Func<ResourceChangeRequestResponse, string, Task<SprintStaffingAnswer>>? answerReview = null)
     {
         var missing = requirements.Where(r => RoleTaxonomy.SelectAssignment(roster.Members,
                 new WorkAssignmentRequirements(r.RequiredRoleKey, r.RequiredSpecializationKeys,
@@ -120,6 +120,8 @@ public sealed partial class SpecialistAgent
             proposed = true;
         }
         if (!proposed) return approved;
+        var sprintEvidence = $"{sprintScope} on board {boardId:D}. " + string.Join(" ", additions.Select(r => $"{r.RoleKey}: {r.Purpose}"));
+        IReadOnlyList<string> alternatives = ["Reuse qualified team installations.", "Sequence work before adding parallel capacity.", "Defer optional specialist work."];
         var evidenceRevision = boardId.HasValue
             ? (await context.Platform.Work.ReadFlowMetricsAsync(new ReadWorkFlowMetricsRequest(boardId.Value)
                 { WorkstreamId = workstreamId, TeamId = Guid.Parse(roster.TeamId) }, token)).SourceRevision
@@ -130,11 +132,21 @@ public sealed partial class SpecialistAgent
         {
             var returnedRoles = latest.Deltas.Select(d => d.Role.RoleKey).ToHashSet(StringComparer.Ordinal);
             var sameRoles = returnedRoles.SetEquals(additions.Select(r => r.RoleKey));
-            // An unchanged request needs direction. A newer metrics revision can answer
-            // a request for revision, while a rejection needs a change to the requested coverage.
-            if (sameRoles && (latest.Status == "Rejected" ||
-                latest.Evidence.Any(e => e.Kind == "scope-capability-gap" && e.SourceRevision == evidenceRevision)))
-                return latest;
+            if (sameRoles && latest.Status == "Rejected") return latest;
+            var sameRevision = latest.Evidence.Any(e => e.Kind == "scope-capability-gap" && e.SourceRevision == evidenceRevision);
+            const string refreshMetrics = "Refresh the proposal with the current trusted flow-metrics source revision.";
+            if (sameRoles && sameRevision && latest.DecisionComment == refreshMetrics) return latest;
+            if (latest.Status == "RevisionRequested" && latest.DecisionComment != refreshMetrics && answerReview is not null)
+            {
+                var previous = requests.SingleOrDefault(r => r.Id == latest.RevisesRequestId);
+                if (sameRoles && sameRevision && (string.IsNullOrWhiteSpace(latest.DecisionComment) ||
+                    previous?.DecisionComment == latest.DecisionComment && latest.Evidence.Any(e => e.Summary == sprintEvidence)))
+                    return latest;
+                var answer = await answerReview(latest, sprintEvidence);
+                if (!answer.CanSupportRequest) return latest;
+                assessmentReason = answer.Rationale;
+                alternatives = answer.Alternatives;
+            }
             correctionOf = latest.Id;
         }
         var fingerprint = ProducerPolicyFingerprint.Digest(JsonSerializer.Serialize(new
@@ -163,10 +175,10 @@ public sealed partial class SpecialistAgent
             CorrectionId = correction?.Id,
             Evidence = [new ResourceChangeEvidence("scope-capability-gap", evidenceRevision, sprintScope is null
                 ? $"Accepted brief {acceptedBriefDigest ?? "linked through board planning"}; board {boardId?.ToString("D") ?? "deferred until technical leadership is hired"}; missing roles: {string.Join(", ", missing.Select(x => x.Key))}."
-                : $"{sprintScope} on board {boardId:D}. " + string.Join(" ", additions.Select(r => $"{r.RoleKey}: {r.Purpose}"))),
+                : sprintEvidence),
                 .. correction is null ? Array.Empty<ResourceChangeEvidence>() :
                     [new ResourceChangeEvidence("staffing-correction", $"{correction.Id:N}:{correction.Revision}", correction.Reason)]],
-            AlternativesConsidered = ["Reuse qualified team installations.", "Sequence work before adding parallel capacity.", "Defer optional specialist work."],
+            AlternativesConsidered = alternatives,
             ExpectedEffect = "Unblock the named planning or backlog responsibilities; continue all independently ready work."
         };
         if (correction is not null || sprintScope is not null)

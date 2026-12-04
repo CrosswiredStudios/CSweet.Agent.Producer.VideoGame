@@ -2,11 +2,67 @@ using System.Text.Json;
 using CSweet.Agent.SDK;
 using CSweet.Agent.Testing;
 using CSweet.WorkManagement.Contracts;
+using CrosswiredStudios.VideoGame.AgentKit;
 
 namespace CSweet.Agent.Producer.VideoGame.Tests;
 
 public sealed partial class BrickstormDeliveryTests
 {
+    [Fact, Trait("Category", "AgentHarness")]
+    public async Task Prism_Breaker_returned_QA_request_revises_on_unchanged_metrics_once_and_waits_for_the_hire()
+    {
+        var fixture = new SprintStaffingFixture(true, qualityStageOnly: true);
+        var queue = new PlanningCard(fixture.Card, fixture.Runtime);
+        const string feedback = "Name the tickets, pass criteria and evidence. Explain why the technical reviewer cannot cover independent QA.";
+        var returned = fixture.AddReview("game-quality-assurance", "RevisionRequested") with {
+            DecisionComment = feedback, Evidence = [new("scope-capability-gap", SprintStaffingFixture.CurrentRevision,
+                "BRICK-11: Independent verification is required for this deliverable.")] };
+        fixture.Reviews[^1] = returned;
+        const string response = "The build needs an independent recorded quality result before the sprint can deliver it.";
+        int judgments = 0;
+        fixture.Runtime.RegisterCapability<JsonElement, object>(PlatformCapabilities.LlmChatStream, (input, _) => {
+            judgments++;
+            var prompt = input.GetProperty("messages")[1].GetProperty("text").GetString()!;
+            Assert.Contains(feedback, prompt);
+            Assert.Contains("Produce the initial Chromium build", prompt);
+            Assert.Contains("Record the result", prompt);
+            Assert.DoesNotContain("BRICK-99", prompt);
+            return Task.FromResult<object>(new { text = JsonSerializer.Serialize(new { canSupportRequest = true, rationale = response,
+                alternatives = new[] { "The technical reviewer lacks the QA role; delaying the verifier also delays sprint readiness." } }) });
+        });
+        var wake = new PersonalTodoAvailableEvent(fixture.Owner, fixture.Card.BoardId, fixture.Card.Id);
+        var delivery = Guid.NewGuid();
+        async Task Deliver(Guid id)
+        {
+            var host = new AgentTestHost(new SpecialistAgent(), fixture.Runtime, fixture.Identity, fixture.Business.ToString());
+            var configured = await host.ExecuteCapabilityAsync(AgentConfigurationCapabilities.Update,
+                new UpdateAgentConfigurationRequest(new Dictionary<string,JsonElement> { ["llmProviderId"] = JsonSerializer.SerializeToElement(fixture.Owner),
+                    ["llmModel"] = JsonSerializer.SerializeToElement("staffing-review-fixture") }));
+            Assert.True(configured.Succeeded, configured.Error);
+            var result = await host.DeliverEventAsync(PersonalTodoEvents.Available, wake, id);
+            Assert.True(result.Succeeded, result.Error);
+        }
+        await Deliver(delivery);
+        await Deliver(delivery);
+        var proposal = Assert.Single(fixture.Proposals);
+        Assert.Equal(returned.Id, proposal.RevisesRequestId);
+        Assert.Equal(fixture.Baseline.Id, proposal.SupersedesRequestId);
+        Assert.Equal(response, proposal.Rationale);
+        var qa = Assert.Single(proposal.Roles, r => r.RoleKey == "game-quality-assurance");
+        Assert.Contains("build-validation", qa.PreferredSpecializationKeys);
+        Assert.Contains("quality", qa.Purpose);
+        Assert.Contains("Record the result", qa.Purpose);
+        Assert.Equal(SprintStaffingFixture.CurrentRevision, Assert.Single(proposal.Evidence).SourceRevision);
+        var replacement = fixture.Reviews[^1];
+        Assert.Equal(StaffingReviews.Dependency(replacement), queue.Card.Wait?.Dependency);
+        fixture.Decide(replacement, "Approved");
+        Assert.True(queue.ReleaseDependency(PersonalTodoDependencyKinds.ResourceChange, replacement.Id, "Approved"));
+        await Deliver(Guid.NewGuid());
+        Assert.Equal(new PersonalTodoDependency(WorkforceEvents.Changed, fixture.Team, "4"), queue.Card.Wait?.Dependency);
+        Assert.Single(fixture.Proposals);
+        Assert.Equal(1, judgments);
+    }
+
     [Theory, Trait("Category", "AgentHarness")]
     [InlineData("pending-and-returned", true)]
     [InlineData("already-returned", true)]
@@ -103,7 +159,7 @@ public sealed partial class BrickstormDeliveryTests
         public List<ResourceChangeProposalRequest> Proposals { get; } = [];
         public ResourceChangeRequestResponse Baseline { get; }
 
-        public SprintStaffingFixture(bool needsQa)
+        public SprintStaffingFixture(bool needsQa, bool qualityStageOnly = false)
         {
             const string digest = "accepted-increment";
             var boardId = Guid.NewGuid();
@@ -115,6 +171,9 @@ public sealed partial class BrickstormDeliveryTests
             var qa = Ticket("BRICK-15", "Run the independent Chromium verification", "game-quality-assurance", Sprint.Id, development.Id);
             var later = Ticket("BRICK-99", "Design a later level", "game-designer", null);
             WorkItem[] items = needsQa ? [development, qa, later] : [development, later];
+            if (qualityStageOnly)
+                items = [development with { Planning = development.Planning! with { DelegationRecommendations =
+                    [new("quality", "game-quality-assurance", ["work.execution.run"], null, true, "Independent verification is required for this deliverable.")] } }, later];
             WorkItem Ticket(string label, string title, string role, Guid? sprintId, params Guid[] dependsOn) =>
                 new(Guid.NewGuid(), boardId, null, sprintId, "Task", title, title, "Ready", "High", null, 0, 1, null)
                 {
@@ -140,8 +199,11 @@ public sealed partial class BrickstormDeliveryTests
             Baseline = Review("Approved", [Role("game-producer")], []) with
                 { RequesterOrganizationUserId = _manager, WorkstreamId = null };
             Reviews.Add(Baseline);
+            var states = new Dictionary<string, AgentOperatingStateResponse> { [ProjectStateKeys.Portfolio("producer")] = state };
             Runtime.RegisterCapability<AgentOperatingStateReadRequest, AgentOperatingStateReadResponse>(
-                    PlatformCapabilities.AgentOperatingStateRead, (_, _) => Task.FromResult(new AgentOperatingStateReadResponse(state)))
+                    PlatformCapabilities.AgentOperatingStateRead, (r, _) => Task.FromResult(new AgentOperatingStateReadResponse(states.GetValueOrDefault(r.StateKey))))
+                .RegisterCapability<AgentOperatingStateWriteRequest, AgentOperatingStateResponse>(PlatformCapabilities.AgentOperatingStateWrite,
+                    (r, _) => Task.FromResult(states[r.StateKey] = state with { StateKey = r.StateKey, Payload = r.Payload }))
                 .RegisterCapability<ReadWorkstreamRequest, WorkstreamDetail>(PlatformCapabilities.WorkstreamRead,
                     (_, _) => Task.FromResult(JsonSerializer.Deserialize<WorkstreamDetail>("{}")! with { Id = Project }))
                 .RegisterCapability<WorkBoardReference, WorkBoardDetail>(WorkItemCapabilities.Read,

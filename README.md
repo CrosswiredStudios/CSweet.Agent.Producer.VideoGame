@@ -1,6 +1,6 @@
-# Producer 6.24.7
+# Producer 6.24.8
 
-Gabriel can interpret a specialist’s planning advice in ordinary language and retain the evidence for later review. [Release notes](releases/6.24.7.md)
+Gabriel revises sprint staffing requests using ticket acceptance criteria and the roles responsible for verification. [Release notes](releases/6.24.8.md)
 
 Gabriel keeps a reopened secondary refinement available while reassessing kickoff staffing and the first eligible Epic. [Release notes](releases/6.24.3.md)
 

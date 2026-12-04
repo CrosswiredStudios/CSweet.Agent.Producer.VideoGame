@@ -1,5 +1,9 @@
 using CSweet.WorkManagement.Contracts;
 using CSweet.Agent.SDK;
+using CSweet.Agent.SDK.VideoGame.Contracts;
+using CrosswiredStudios.VideoGame.PitchCollaboration;
+using Microsoft.Extensions.AI;
+using System.Text.Json;
 
 namespace CSweet.Agent.Producer.VideoGame;
 
@@ -29,7 +33,6 @@ public sealed partial class SpecialistAgent
         var author = PrimaryExecutionAssignment(ticket);
         var authorRole = declared.FirstOrDefault(d => d.StageKey == "specialist-execution")?.RequiredRoleKey ??
             author?.Requirements?.RequiredRoleKey;
-        var label = ticket.Identifier ?? ticket.Title;
         foreach (var requirement in declared)
         {
             var assignment = ticket.StageAssignments.SingleOrDefault(a => a.StageKey == requirement.StageKey);
@@ -37,14 +40,14 @@ public sealed partial class SpecialistAgent
                 requirement.PreferredSpecializationKeys, requirement.RequiredCapabilityKeys);
             if (!roster.Members.Any(m => m.AgentInstallationId == assignment?.AgentInstallationId &&
                 m.EmployeeId == assignment?.OrganizationUserId?.ToString() && RoleTaxonomy.IsEligible(m, needed)))
-                missing.Add(requirement with { Rationale = label + ": " + requirement.Rationale });
+                missing.Add(SprintTicketEvidence(ticket, requirement));
         }
         if (authorRole is null) return missing; // The draft needs an author before it can be committed.
         if (!declared.Any(d => d.StageKey == "specialist-execution") && author?.Requirements is { } authorRequirements &&
             !roster.Members.Any(m => m.AgentInstallationId == author.AgentInstallationId && m.EmployeeId == author.OrganizationUserId?.ToString() &&
                 RoleTaxonomy.IsEligible(m, authorRequirements)))
-            missing.Add(new("specialist-execution", authorRole, authorRequirements.RequiredCapabilityKeys, null, true,
-                label + ": The recorded author is unavailable."));
+            missing.Add(SprintTicketEvidence(ticket, new("specialist-execution", authorRole, authorRequirements.RequiredCapabilityKeys, null, true,
+                "The recorded author is unavailable.")));
         bool Independent(AgentTeammate member) => member.AgentInstallationId != author?.AgentInstallationId &&
             member.EmployeeId != author?.OrganizationUserId?.ToString();
         void Require(string stage, string role, string reason, bool excludeAuthor, Guid? exact = null)
@@ -53,7 +56,7 @@ public sealed partial class SpecialistAgent
             if (missing.Any(d => d.StageKey == stage) || roster.Members.Any(m =>
                 (!exact.HasValue || m.EmployeeId == exact.ToString()) && (!excludeAuthor || Independent(m)) &&
                 RoleTaxonomy.IsEligible(m, requirements))) return;
-            missing.Add(new(stage, role, requirements.RequiredCapabilityKeys, null, true, label + ": " + reason));
+            missing.Add(SprintTicketEvidence(ticket, new(stage, role, requirements.RequiredCapabilityKeys, null, true, reason)));
         }
         if (!adaptive)
         {
@@ -68,6 +71,20 @@ public sealed partial class SpecialistAgent
         if (PlannedDeliveryReview.DeliversCode(ticket, authorRole))
             Require("technical-review", "game-technical-director", "Integrated code requires technical review.", true);
         return missing;
+    }
+
+    private static WorkTechnicalDelegationRecommendation SprintTicketEvidence(WorkItem ticket, WorkTechnicalDelegationRecommendation requirement)
+    {
+        var rationale = $"{ticket.Identifier} {ticket.Title} ({requirement.StageKey}, {requirement.RequiredRoleKey}). {requirement.Rationale}";
+        if (ticket.Planning?.AcceptanceCriteria is { Count: > 0 } criteria)
+            rationale += "\nAcceptance criteria:\n- " + string.Join("\n- ", criteria);
+        if (requirement.StageKey == "quality" && RoleTaxonomy.CoreRoleKey(requirement.RequiredRoleKey) == "software-qa")
+        {
+            rationale += "\nSprint readiness requires an eligible independent quality-stage assignee before dispatch. The task author implements the deliverable. QA starts verification when the exact candidate is available, uses authorized build and test evidence, and records an observed pass or failure against each criterion. Technical review and milestone acceptance retain their existing owners.";
+            return requirement with { Rationale = rationale, PreferredSpecializationKeys = requirement.PreferredSpecializationKeys
+                .Concat([VideoGameSpecializationKeys.BuildValidation, VideoGameSpecializationKeys.RegressionTesting]).Distinct().ToArray() };
+        }
+        return requirement with { Rationale = rationale };
     }
 
     internal static WorkSprint? PlannedSprint(IReadOnlyList<WorkSprint> sprints) =>
@@ -91,13 +108,44 @@ public sealed partial class SpecialistAgent
         return selected.Length > 0 ? selected : candidates;
     }
 
-    private static async Task<PersonalTodoResult> WaitForSprintStaffingAsync(Guid project, Guid board, Guid team,
+    internal sealed record SprintStaffingAnswer(bool CanSupportRequest, string Rationale, IReadOnlyList<string> Alternatives);
+
+    private async Task<PersonalTodoResult> WaitForSprintStaffingAsync(Guid project, Guid board, Guid team,
         WorkSprint? sprint, AgentTeamContext roster, IReadOnlyList<WorkTechnicalDelegationRecommendation> gaps,
         AgentRuntimeContext context, CancellationToken token)
     {
         var vacancies = gaps.Where(gap => gap.RequiredRoleKey != "manager").ToArray();
         var scope = sprint is null ? "Selected sprint work" : $"{sprint.Name} ({sprint.Id:D})";
-        var review = await ProposeCoverageAsync(project, board, roster, vacancies, context, token, sprintScope: scope);
+        string? unresolved = null;
+        async Task<SprintStaffingAnswer> AnswerReview(ResourceChangeRequestResponse returned, string evidence)
+        {
+            var facts = new { returned.Id, returned.DecisionComment, previous = returned.Deltas, scope, evidence, roster.Members };
+            var key = AgentOperatingStateKey.Create("producer-sprint-staffing-answer.v1", facts);
+            var answer = await PitchProtocol.CachedAsync(key, context, async () =>
+            {
+                var provider = Settings.GetGuid("llmProviderId") ?? throw new InvalidOperationException("Configure the Producer staffing provider.");
+                var client = context.CreateChatClient(new AgentLlmSelection(provider, Settings.GetString("llmModel"), new(InvocationKind: "producer-sprint-staffing-revision")));
+                return await AgentModelJson.ReadAsync(client, [
+                    new(ChatRole.System, """
+                        Respond to the manager's requested changes using the selected tickets, their acceptance checks, stage obligations and actual roster.
+                        Explain what the proposed role does, when it begins and ends, what pass/fail evidence it records, and who retains acceptance.
+                        A declared specialist-execution author and an independent quality-stage verifier perform different work.
+                        For reuse, compare actual role eligibility and independence as well as skills. Consider bounded coverage and sequencing.
+                        ExecutionRun dispatches the assigned stage; operating tools require their own authorized grants. Never request new authority here.
+                        Supply a rationale addressing the specific feedback and alternatives with their consequences. If the same coverage cannot be justified,
+                        set canSupportRequest false and name the concrete change or decision and its owner. Do not invent facts or approvals.
+                        """), new(ChatRole.User, JsonSerializer.Serialize(facts))],
+                    new AgentModelJsonRequest<SprintStaffingAnswer>("returned sprint staffing request") {
+                        CorrectionLimit = 1, Options = ResponseOptions(), Normalize = a =>
+                            !string.IsNullOrWhiteSpace(a.Rationale) && a.Alternatives is { Count: > 0 } && a.Alternatives.All(x => !string.IsNullOrWhiteSpace(x))
+                            ? a : throw new AgentModelJsonException("Give a substantive response and assessed alternatives.")
+                    }, token);
+            }, token);
+            if (!answer.CanSupportRequest) unresolved = answer.Rationale;
+            return answer;
+        }
+        var review = await ProposeCoverageAsync(project, board, roster, vacancies, context, token, sprintScope: scope, answerReview: AnswerReview);
+        if (unresolved is not null) return PersonalTodoResult.Blocked($"Sprint staffing review {review!.Id:D} remains unresolved. {unresolved}");
         var details = string.Join(" ", gaps.Select(gap => gap.Rationale).Distinct());
         var due = DateTimeOffset.UtcNow.Add(CoordinationReviewDelay);
         if (review is { Status: "Pending" })
