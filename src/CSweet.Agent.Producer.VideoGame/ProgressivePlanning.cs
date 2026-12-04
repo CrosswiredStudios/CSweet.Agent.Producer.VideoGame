@@ -17,6 +17,8 @@ public sealed partial class SpecialistAgent
         [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
         public IReadOnlyDictionary<string,string>? TicketCorrections { get; init; }
         [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public IReadOnlyDictionary<string,string>? RetiredTickets { get; init; }
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
         public string? PreviousDigest { get; init; }
     }
     internal sealed record ProgressiveCoverage(string SourceKey, IReadOnlyList<string> ProposalKeys)
@@ -330,7 +332,7 @@ public sealed partial class SpecialistAgent
                             previous = currentSession.Id, currentArtifact.Digest, review = decision.Basis }));
                         var bases = new Dictionary<string,string>(progress.AcceptedBases) { [pending] = revisionBasis };
                         var revision = await OpenStoryRequestAsync(pending, revisionBasis, returnedDraft.Story.Title,
-                            currentSession.Id, decision.Guidance, current.ProposalDigest, bases, decision.TicketCorrections, currentArtifact.Digest);
+                            currentSession.Id, decision.Guidance, current.ProposalDigest, bases, decision.TicketCorrections, currentArtifact.Digest, decision.RetiredTickets);
                         return new(progress with { RefinementSessionId = revision.Id, PendingStoryKey = pending,
                             AcceptedBases = bases, AdmissionReviewBasis = decision.Basis,
                             DraftSessionId = null, DraftStoryKey = null, DraftBasis = null, DraftDirection = null },
@@ -411,11 +413,11 @@ public sealed partial class SpecialistAgent
                     assessment?.Guidance + (progress.StoryRetryReason is { } previous ? " The previous attempt could not be used: " + previous + " Correct that in this attempt." : ""),
                     current.ProposalDigest, progress.AcceptedBases);
             async Task<AgentCoordinationSession> OpenStoryRequestAsync(string storyKey, string draftBasis, string title,
-                Guid? previousDraft, string guidance, string parentDigest, IReadOnlyDictionary<string,string> bases, IReadOnlyDictionary<string,string>? corrections = null, string? previousDigest = null)
+                Guid? previousDraft, string guidance, string parentDigest, IReadOnlyDictionary<string,string> bases, IReadOnlyDictionary<string,string>? corrections = null, string? previousDigest = null, IReadOnlyDictionary<string,string>? retired = null)
             {
                 var request = new ProgressiveRequest("Story", evidence.DirectionsDigest, evidence.ScopeKey, evidence.OutlineDigest, storyKey, progress.DetailedStoryKeys,
                     ReviewDirectionsDigest: progress.ReviewedDirectionsDigest != evidence.DirectionsDigest ? progress.ReviewedDirectionsDigest : null, Adaptive: evidence.Adaptive, DraftBasis: evidence.Adaptive ? draftBasis : null, AcceptedBases: bases,
-                    PreviousDraft: previousDraft) { TicketCorrections = corrections, PreviousDigest = corrections is null ? null : previousDigest };
+                    PreviousDraft: previousDraft) { TicketCorrections = corrections, RetiredTickets = retired, PreviousDigest = corrections is null && retired is null ? null : previousDigest };
                 return await context.Platform.Communication.StartBoardCoordinationAsync(new(
                     Guid.Parse(technicalDirector.EmployeeId), boardId, "Refine next increment: " + storyKey,
                     "Refine this increment against the approved Epic. State assumptions about pending prerequisites and how to verify them. This request grants no execution authority.",

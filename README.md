@@ -1,6 +1,6 @@
-# Producer 6.24.11
+# Producer 6.24.12
 
-Gabriel revises sprint staffing requests using ticket acceptance criteria and the roles responsible for verification. [Release notes](releases/6.24.11.md)
+Gabriel can return duplicate tickets as explicit duplicate and survivor pairs from the complete current Story, including tickets retained from an earlier review. [Release notes](releases/6.24.12.md)
 
 Gabriel keeps a reopened secondary refinement available while reassessing kickoff staffing and the first eligible Epic. [Release notes](releases/6.24.3.md)
 

@@ -197,7 +197,7 @@ public sealed partial class SpecialistAgent
             }));
             acceptedBases = new Dictionary<string, string>(acceptedBases) { [story] = basis };
             var scope = previous.Scope with { DraftBasis = basis, AcceptedBases = acceptedBases, PreviousDraft = unusable.Attempt.Session.Id,
-                TicketCorrections = null, PreviousDigest = null };
+                TicketCorrections = null, RetiredTickets = null, PreviousDigest = null };
             var payload = JsonNode.Parse(request.Payload.GetRawText())!.AsObject();
             payload["rejectedDraftDigest"] = unusable.Digest;
             payload["progressivePlanning"] = JsonSerializer.SerializeToNode(scope, ProgressiveJson);
