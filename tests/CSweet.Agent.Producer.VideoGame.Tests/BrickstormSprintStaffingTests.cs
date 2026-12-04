@@ -34,6 +34,8 @@ public sealed partial class BrickstormDeliveryTests
             Assert.DoesNotContain("BRICK-99", prompt);
             Assert.Contains("proposedRoles", prompt);
             var facts = JsonSerializer.Deserialize<JsonElement>(prompt);
+            Assert.Equal(new[] { "BRICK-11", "BRICK-12" }, facts.GetProperty("recordedQualityDelegations").EnumerateArray().Select(k => k.GetString()));
+            Assert.Equal(2, facts.GetProperty("assessedAlternatives").GetArrayLength());
             var revised = Assert.Single(facts.GetProperty("proposedRoles").EnumerateArray());
             Assert.Contains("compute.execute.v1", revised.GetProperty("RequiredCapabilities").EnumerateArray().Select(x => x.GetString()));
             Assert.Contains("Verify each named candidate when available", prompt);
@@ -59,6 +61,11 @@ public sealed partial class BrickstormDeliveryTests
             Assert.True(result.Succeeded, result.Error);
         }
         await Deliver(delivery);
+        var revision = Assert.Single(fixture.PlanningChanges);
+        Assert.Equal("Verify the pinned dependency set", revision.Title);
+        Assert.Null(revision.StageAssignments);
+        Assert.Contains(revision.Planning.DelegationRecommendations, d => d.StageKey == "specialist-execution" && d.RequiredRoleKey == "game-engineer");
+        Assert.Contains(revision.Planning.DelegationRecommendations, d => d.StageKey == "quality" && d.RequiredRoleKey == "game-quality-assurance");
         if (!support)
         {
             Assert.Empty(fixture.Proposals);
@@ -86,6 +93,7 @@ public sealed partial class BrickstormDeliveryTests
         await Deliver(Guid.NewGuid());
         Assert.Equal(new PersonalTodoDependency(WorkforceEvents.Changed, fixture.Team, "4"), queue.Card.Wait?.Dependency);
         Assert.Single(fixture.Proposals);
+        Assert.Single(fixture.PlanningChanges);
         Assert.Equal(proseFirst ? 2 : 1, judgments);
     }
 
@@ -183,6 +191,7 @@ public sealed partial class BrickstormDeliveryTests
         public AgentTestRuntime Runtime { get; } = new();
         public List<ResourceChangeRequestResponse> Reviews { get; } = [];
         public List<ResourceChangeProposalRequest> Proposals { get; } = [];
+        public List<ReviseWorkItemPlanningRequest> PlanningChanges { get; } = [];
         public ResourceChangeRequestResponse Baseline { get; }
 
         public SprintStaffingFixture(bool needsQa, bool qualityStageOnly = false)
@@ -199,7 +208,8 @@ public sealed partial class BrickstormDeliveryTests
             WorkItem[] items = needsQa ? [development, qa, later] : [development, later];
             if (qualityStageOnly)
                 items = [development with { Planning = development.Planning! with { DelegationRecommendations =
-                    [.. development.Planning.DelegationRecommendations, new("quality", "game-quality-assurance", ["work.execution.run"], null, true, "Independent verification is required for this deliverable.")] } }, later];
+                    [.. development.Planning.DelegationRecommendations, new("quality", "game-quality-assurance", ["work.execution.run"], null, true, "Independent verification is required for this deliverable.")] } },
+                    Ticket("BRICK-12", "Verify the pinned dependency set", "game-engineer", Sprint.Id), later];
             WorkItem Ticket(string label, string title, string role, Guid? sprintId, params Guid[] dependsOn) =>
                 new(Guid.NewGuid(), boardId, null, sprintId, "Task", title, title, "Ready", "High", null, 0, 1, null)
                 {
@@ -234,6 +244,15 @@ public sealed partial class BrickstormDeliveryTests
                     (_, _) => Task.FromResult(JsonSerializer.Deserialize<WorkstreamDetail>("{}")! with { Id = Project }))
                 .RegisterCapability<WorkBoardReference, WorkBoardDetail>(WorkItemCapabilities.Read,
                     (_, _) => Task.FromResult(new WorkBoardDetail(board, [], items)))
+                .RegisterCapability<ReviseWorkItemPlanningRequest, WorkItem>(WorkItemCapabilities.RevisePlanning, (r, _) => {
+                    var index = Array.FindIndex(items, t => t.Id == r.ItemId);
+                    var ticket = items[index];
+                    Assert.Equal(ticket.Revision, r.ExpectedRevision);
+                    Assert.Equal(ticket.PlanningRevision, r.ExpectedPlanningRevision);
+                    PlanningChanges.Add(r);
+                    return Task.FromResult(items[index] = ticket with { Planning = r.Planning, Revision = ticket.Revision + 1,
+                        PlanningRevision = ticket.PlanningRevision + 1 });
+                })
                 .RegisterCapability<WorkBoardReference, IReadOnlyList<WorkSprint>>(WorkSprintCapabilities.Read,
                     (_, _) => Task.FromResult<IReadOnlyList<WorkSprint>>([Sprint]))
                 .RegisterCapability<TeamRosterV2Request, TeamRosterV2Response>(PlatformCapabilities.TeamRosterReadV2,

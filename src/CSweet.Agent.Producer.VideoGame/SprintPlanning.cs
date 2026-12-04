@@ -119,16 +119,50 @@ public sealed partial class SpecialistAgent
 
     internal sealed record SprintStaffingAnswer(bool? CanSupportRequest, string Rationale, IReadOnlyList<string> Alternatives);
 
+    private static async Task<IReadOnlyList<string>> RecordSprintQualityStagesAsync(Guid board, WorkSprint sprint,
+        AgentRuntimeContext context, CancellationToken token)
+    {
+        var detail = await context.Platform.Work.ReadBoardAsync(board, token);
+        var recorded = new List<string>();
+        foreach (var ticket in detail.Items.Where(t => t.SprintId == sprint.Id && t.ExecutionMode == WorkItemExecutionModes.Executable &&
+            t.ProposalProvenance is not null && t.Planning is not null && t.Delivery?.DeliveryPlanId is null &&
+            t.Status is not ("Done" or "Completed" or "Cancelled")))
+        {
+            if (SprintAuthorRole(ticket) is not { } author || !PlannedDeliveryReview.DeliversCode(ticket, author)) continue;
+            var planning = ticket.Planning!;
+            var quality = planning.DelegationRecommendations.SingleOrDefault(d => d.StageKey == "quality");
+            if (quality is null && !ticket.StageAssignments.Any(a => a.StageKey == "quality"))
+            {
+                quality = new("quality", "game-quality-assurance", [WorkManagementCapabilityNames.ExecutionRun], null, true,
+                    "Independently verify the pinned candidate against the ticket acceptance criteria and record the evidence.")
+                { PreferredSpecializationKeys = [VideoGameSpecializationKeys.BuildValidation, VideoGameSpecializationKeys.RegressionTesting] };
+                await context.Platform.Work.RevisePlanningAsync(new ReviseWorkItemPlanningRequest(board, ticket.Id,
+                    ticket.Title, ticket.Description, ticket.ParentItemId, planning with
+                    { DelegationRecommendations = [.. planning.DelegationRecommendations, quality] }, ticket.Revision, ticket.PlanningRevision,
+                    $"producer-quality-stage:{ticket.Id:N}:{ticket.Revision}") { ProposalProvenance = ticket.ProposalProvenance }, token);
+            }
+            if (quality?.RequiredRoleKey == "game-quality-assurance") recorded.Add(ticket.Identifier ?? ticket.Title);
+        }
+        return recorded;
+    }
+
     private async Task<PersonalTodoResult> WaitForSprintStaffingAsync(Guid project, Guid board, Guid team,
         WorkSprint? sprint, AgentTeamContext roster, IReadOnlyList<WorkTechnicalDelegationRecommendation> gaps,
         AgentRuntimeContext context, CancellationToken token)
     {
         var vacancies = gaps.Where(gap => gap.RequiredRoleKey != "manager").ToArray();
         var scope = sprint is null ? "Selected sprint work" : $"{sprint.Name} ({sprint.Id:D})";
+        IReadOnlyList<string> qualityTickets = sprint is { Status: "Planned" } && vacancies.Any(g => g.StageKey == "quality" && g.RequiredRoleKey == "game-quality-assurance")
+            ? await RecordSprintQualityStagesAsync(board, sprint, context, token) : [];
+        string[] coverageAlternatives = qualityTickets.Count == 0 ? [] : [
+            $"Reuse was assessed against the quality delegation on {string.Join(", ", qualityTickets)}. Engineering and technical review remain assigned independently. Covering verification with either requires an independent assignee eligible for game-quality-assurance; no eligible installation covers this gap on the current roster.",
+            "Sequence verification after each candidate build. The verifier can perform checks then, but sprint readiness requires an eligible quality assignee before dispatch. Deferring the assignment delays the selected code tickets."
+        ];
         string? unresolved = null;
         async Task<SprintStaffingAnswer> AnswerReview(ResourceChangeRequestResponse returned, string evidence, IReadOnlyList<ResourceChangeRole> proposedRoles)
         {
-            var facts = new { returned.Id, returned.DecisionComment, previous = returned.Deltas, proposedRoles, scope, evidence, roster.Members };
+            var facts = new { returned.Id, returned.DecisionComment, previous = returned.Deltas, proposedRoles, scope, evidence,
+                recordedQualityDelegations = qualityTickets, assessedAlternatives = coverageAlternatives, roster.Members };
             var key = AgentOperatingStateKey.Create("producer-sprint-staffing-answer.v2", facts);
             var answer = await PitchProtocol.CachedAsync(key, context, async () =>
             {
@@ -143,6 +177,8 @@ public sealed partial class SpecialistAgent
                         Hiring matches required capabilities against the candidate's provided capabilities and approved operating grants.
                         ExecutionRun dispatches the stage. Required compute and delivery grants are eligibility criteria; the proposal does not grant them.
                         Preferred specializations describe the candidate sought and need not already be present on the roster.
+                        Recorded quality delegations are persisted ticket requirements. Naming the person occurs after a hire.
+                        Build-validation and regression-testing are existing Video Game QA specialization keys. Evaluate the written alternatives supplied.
                         Assess the revised proposedRoles including their actual timing and specializations. The previous deltas are historical.
                         An assigned quality stage requires its declared role even for a small workload. Build or merge skills alone cannot satisfy that assignment.
                         Distinguish the need to assign coverage before dispatch from when verification begins. Do not assume permanent or full-time workload.
@@ -157,7 +193,7 @@ public sealed partial class SpecialistAgent
                     }, token);
             }, token);
             if (answer.CanSupportRequest == false) unresolved = answer.Rationale;
-            return answer;
+            return answer with { Alternatives = coverageAlternatives.Concat(answer.Alternatives).Distinct().ToArray() };
         }
         var review = await ProposeCoverageAsync(project, board, roster, vacancies, context, token, sprintScope: scope, answerReview: AnswerReview);
         if (unresolved is not null) return PersonalTodoResult.Blocked($"Sprint staffing review {review!.Id:D} remains unresolved. {unresolved}");
