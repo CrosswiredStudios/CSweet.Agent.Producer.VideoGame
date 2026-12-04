@@ -74,7 +74,7 @@ public sealed partial class SpecialistAgent
     private static async Task<ResourceChangeRequestResponse?> ProposeCoverageAsync(Guid workstreamId, Guid? boardId, AgentTeamContext roster,
         IReadOnlyList<WorkTechnicalDelegationRecommendation> requirements, AgentRuntimeContext context, CancellationToken token, string? acceptedBriefDigest = null, Guid? correctionOf = null, string? assessmentReason = null,
         bool reconcileCorrection = false, IReadOnlyDictionary<string, StaffingWorkDescription>? descriptions = null,
-        string? sprintScope = null, Func<ResourceChangeRequestResponse, string, Task<SprintStaffingAnswer>>? answerReview = null)
+        string? sprintScope = null, Func<ResourceChangeRequestResponse, string, IReadOnlyList<ResourceChangeRole>, Task<SprintStaffingAnswer>>? answerReview = null)
     {
         var missing = requirements.Where(r => RoleTaxonomy.SelectAssignment(roster.Members,
                 new WorkAssignmentRequirements(r.RequiredRoleKey, r.RequiredSpecializationKeys,
@@ -115,6 +115,8 @@ public sealed partial class SpecialistAgent
             };
             role = descriptions?.TryGetValue(group.Key, out var description) == true
                 ? description.Apply(role, producerId, directorId) : role;
+            if (sprintScope is not null && group.Key == "game-quality-assurance" && group.All(r => r.StageKey == "quality"))
+                role = role with { Timing = $"Assign before {sprintScope} starts. Verify each named candidate when available and finish at its recorded quality result. Further coverage requires its own workload assessment." };
             roles.Add(role);
             additions.Add(role);
             proposed = true;
@@ -142,8 +144,8 @@ public sealed partial class SpecialistAgent
                 if (sameRoles && sameRevision && (string.IsNullOrWhiteSpace(latest.DecisionComment) ||
                     previous?.DecisionComment == latest.DecisionComment && latest.Evidence.Any(e => e.Summary == sprintEvidence)))
                     return latest;
-                var answer = await answerReview(latest, sprintEvidence);
-                if (!answer.CanSupportRequest) return latest;
+                var answer = await answerReview(latest, sprintEvidence, additions);
+                if (answer.CanSupportRequest != true) return latest;
                 assessmentReason = answer.Rationale;
                 alternatives = answer.Alternatives;
             }

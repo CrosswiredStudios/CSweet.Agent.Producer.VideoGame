@@ -8,8 +8,11 @@ namespace CSweet.Agent.Producer.VideoGame.Tests;
 
 public sealed partial class BrickstormDeliveryTests
 {
-    [Fact, Trait("Category", "AgentHarness")]
-    public async Task Prism_Breaker_returned_QA_request_revises_on_unchanged_metrics_once_and_waits_for_the_hire()
+    [Theory, Trait("Category", "AgentHarness")]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    public async Task Prism_Breaker_returned_QA_request_revises_on_unchanged_metrics_once_and_waits_for_the_hire(bool proseFirst, bool support)
     {
         var fixture = new SprintStaffingFixture(true, qualityStageOnly: true);
         var queue = new PlanningCard(fixture.Card, fixture.Runtime);
@@ -22,12 +25,22 @@ public sealed partial class BrickstormDeliveryTests
         int judgments = 0;
         fixture.Runtime.RegisterCapability<JsonElement, object>(PlatformCapabilities.LlmChatStream, (input, _) => {
             judgments++;
+            var systemPrompt = input.GetProperty("messages")[0].GetProperty("text").GetString()!;
+            Assert.Contains("\"alternatives\":[", systemPrompt);
             var prompt = input.GetProperty("messages")[1].GetProperty("text").GetString()!;
             Assert.Contains(feedback, prompt);
             Assert.Contains("Produce the initial Chromium build", prompt);
             Assert.Contains("Record the result", prompt);
             Assert.DoesNotContain("BRICK-99", prompt);
-            return Task.FromResult<object>(new { text = JsonSerializer.Serialize(new { canSupportRequest = true, rationale = response,
+            Assert.Contains("proposedRoles", prompt);
+            Assert.Contains("Verify each named candidate when available", prompt);
+            if (proseFirst && judgments == 1)
+                return Task.FromResult<object>(new { text = """
+                    ## Response to Marcus Vale's revision request — staffing package for `game-quality-assurance`
+
+                    **canSupportRequest: false — not because independent verification isn't needed, but because the headcount can't be justified against Sprint 1's actual work.**
+                    """ });
+            return Task.FromResult<object>(new { text = JsonSerializer.Serialize(new { canSupportRequest = support, rationale = support ? response : "The Producer needs a named deliverable before requesting this role.",
                 alternatives = new[] { "The technical reviewer lacks the QA role; delaying the verifier also delays sprint readiness." } }) });
         });
         var wake = new PersonalTodoAvailableEvent(fixture.Owner, fixture.Card.BoardId, fixture.Card.Id);
@@ -43,6 +56,14 @@ public sealed partial class BrickstormDeliveryTests
             Assert.True(result.Succeeded, result.Error);
         }
         await Deliver(delivery);
+        if (!support)
+        {
+            Assert.Empty(fixture.Proposals);
+            Assert.Equal(PersonalTodoStatuses.Blocked, queue.Card.Status);
+            Assert.Contains("named deliverable", queue.Card.BlockReason);
+            Assert.Equal(2, judgments);
+            return;
+        }
         await Deliver(delivery);
         var proposal = Assert.Single(fixture.Proposals);
         Assert.Equal(returned.Id, proposal.RevisesRequestId);
@@ -60,7 +81,7 @@ public sealed partial class BrickstormDeliveryTests
         await Deliver(Guid.NewGuid());
         Assert.Equal(new PersonalTodoDependency(WorkforceEvents.Changed, fixture.Team, "4"), queue.Card.Wait?.Dependency);
         Assert.Single(fixture.Proposals);
-        Assert.Equal(1, judgments);
+        Assert.Equal(proseFirst ? 2 : 1, judgments);
     }
 
     [Theory, Trait("Category", "AgentHarness")]

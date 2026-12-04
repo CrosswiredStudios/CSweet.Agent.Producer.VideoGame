@@ -108,7 +108,7 @@ public sealed partial class SpecialistAgent
         return selected.Length > 0 ? selected : candidates;
     }
 
-    internal sealed record SprintStaffingAnswer(bool CanSupportRequest, string Rationale, IReadOnlyList<string> Alternatives);
+    internal sealed record SprintStaffingAnswer(bool? CanSupportRequest, string Rationale, IReadOnlyList<string> Alternatives);
 
     private async Task<PersonalTodoResult> WaitForSprintStaffingAsync(Guid project, Guid board, Guid team,
         WorkSprint? sprint, AgentTeamContext roster, IReadOnlyList<WorkTechnicalDelegationRecommendation> gaps,
@@ -117,10 +117,10 @@ public sealed partial class SpecialistAgent
         var vacancies = gaps.Where(gap => gap.RequiredRoleKey != "manager").ToArray();
         var scope = sprint is null ? "Selected sprint work" : $"{sprint.Name} ({sprint.Id:D})";
         string? unresolved = null;
-        async Task<SprintStaffingAnswer> AnswerReview(ResourceChangeRequestResponse returned, string evidence)
+        async Task<SprintStaffingAnswer> AnswerReview(ResourceChangeRequestResponse returned, string evidence, IReadOnlyList<ResourceChangeRole> proposedRoles)
         {
-            var facts = new { returned.Id, returned.DecisionComment, previous = returned.Deltas, scope, evidence, roster.Members };
-            var key = AgentOperatingStateKey.Create("producer-sprint-staffing-answer.v1", facts);
+            var facts = new { returned.Id, returned.DecisionComment, previous = returned.Deltas, proposedRoles, scope, evidence, roster.Members };
+            var key = AgentOperatingStateKey.Create("producer-sprint-staffing-answer.v2", facts);
             var answer = await PitchProtocol.CachedAsync(key, context, async () =>
             {
                 var provider = Settings.GetGuid("llmProviderId") ?? throw new InvalidOperationException("Configure the Producer staffing provider.");
@@ -132,16 +132,20 @@ public sealed partial class SpecialistAgent
                         A declared specialist-execution author and an independent quality-stage verifier perform different work.
                         For reuse, compare actual role eligibility and independence as well as skills. Consider bounded coverage and sequencing.
                         ExecutionRun dispatches the assigned stage; operating tools require their own authorized grants. Never request new authority here.
-                        Supply a rationale addressing the specific feedback and alternatives with their consequences. If the same coverage cannot be justified,
-                        set canSupportRequest false and name the concrete change or decision and its owner. Do not invent facts or approvals.
+                        Assess the revised proposedRoles including their actual timing and specializations. The previous deltas are historical.
+                        An assigned quality stage requires its declared role even for a small workload. Build or merge skills alone cannot satisfy that assignment.
+                        Distinguish the need to assign coverage before dispatch from when verification begins. Do not assume permanent or full-time workload.
+                        Return only a JSON object with these exact fields: {"canSupportRequest":true,"rationale":"...","alternatives":["...","..."]}.
+                        Use a boolean, one concise rationale and an array of plain strings for reuse and sequencing with their consequences.
+                        If the revised proposal still cannot be justified, use false and name the concrete change or decision and its owner. Never invent approvals.
                         """), new(ChatRole.User, JsonSerializer.Serialize(facts))],
                     new AgentModelJsonRequest<SprintStaffingAnswer>("returned sprint staffing request") {
                         CorrectionLimit = 1, Options = ResponseOptions(), Normalize = a =>
-                            !string.IsNullOrWhiteSpace(a.Rationale) && a.Alternatives is { Count: > 0 } && a.Alternatives.All(x => !string.IsNullOrWhiteSpace(x))
-                            ? a : throw new AgentModelJsonException("Give a substantive response and assessed alternatives.")
+                            a.CanSupportRequest.HasValue && !string.IsNullOrWhiteSpace(a.Rationale) && a.Alternatives is { Count: > 0 } && a.Alternatives.All(x => !string.IsNullOrWhiteSpace(x))
+                            ? a : throw new AgentModelJsonException("Return JSON with canSupportRequest (boolean), rationale (nonempty string) and alternatives (nonempty array of plain strings).")
                     }, token);
             }, token);
-            if (!answer.CanSupportRequest) unresolved = answer.Rationale;
+            if (answer.CanSupportRequest == false) unresolved = answer.Rationale;
             return answer;
         }
         var review = await ProposeCoverageAsync(project, board, roster, vacancies, context, token, sprintScope: scope, answerReview: AnswerReview);
