@@ -1,6 +1,6 @@
-# Producer 6.24.5
+# Producer 6.24.7
 
-Gabriel uses a compact board index and reads full scope only for tickets that need comparison during Story review. [Release notes](releases/6.24.5.md)
+Gabriel can interpret a specialist’s planning advice in ordinary language and retain the evidence for later review. [Release notes](releases/6.24.7.md)
 
 Gabriel keeps a reopened secondary refinement available while reassessing kickoff staffing and the first eligible Epic. [Release notes](releases/6.24.3.md)
 

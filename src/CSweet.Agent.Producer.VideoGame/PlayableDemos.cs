@@ -505,11 +505,13 @@ public sealed partial class SpecialistAgent
         return AgentCoordinationTurnResult.Blocked(reason);
     }
 
+    private AgentLlmSelection AdviceModel() => new(Settings.GetGuid("llmProviderId") ??
+        throw new InvalidOperationException("Configure the Producer planning provider."), Settings.GetString("llmModel"));
+
     private async Task<AgentCoordinationTurnResult> ReceiveDemoAdviceAsync(AgentCoordinationTurnRequest request,
         AgentRuntimeContext context, CancellationToken ct)
     {
-        var evidence = await WorkContributions.ReadAnswerAsync(request.Transcript, request.Self.OrganizationUserId,
-            request.Counterpart.OrganizationUserId, request.WorkContext?.WorkstreamId, request.BoardSource?.BoardId, context.Platform, ct);
+        var evidence = await WorkContributions.InterpretAsync(request, context, AdviceModel, ct);
         if (evidence == null || request.WorkContext?.TeamId is not Guid team || !Guid.TryParse(context.Identity?.ManagerEmployeeId, out var director))
             return AgentCoordinationTurnResult.Blocked("Gabriel needs the assigned specialist's source-bound answer.");
         var project = evidence.Request.WorkstreamId;
