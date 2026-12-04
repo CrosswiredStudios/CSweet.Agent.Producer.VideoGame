@@ -31,8 +31,7 @@ public sealed partial class SpecialistAgent
         var missing = new List<WorkTechnicalDelegationRecommendation>();
         var declared = ticket.Planning?.DelegationRecommendations ?? [];
         var author = PrimaryExecutionAssignment(ticket);
-        var authorRole = declared.FirstOrDefault(d => d.StageKey == "specialist-execution")?.RequiredRoleKey ??
-            author?.Requirements?.RequiredRoleKey;
+        var authorRole = SprintAuthorRole(ticket);
         foreach (var requirement in declared)
         {
             var assignment = ticket.StageAssignments.SingleOrDefault(a => a.StageKey == requirement.StageKey);
@@ -40,14 +39,14 @@ public sealed partial class SpecialistAgent
                 requirement.PreferredSpecializationKeys, requirement.RequiredCapabilityKeys);
             if (!roster.Members.Any(m => m.AgentInstallationId == assignment?.AgentInstallationId &&
                 m.EmployeeId == assignment?.OrganizationUserId?.ToString() && RoleTaxonomy.IsEligible(m, needed)))
-                missing.Add(SprintTicketEvidence(ticket, requirement));
+                missing.Add(SprintTicketEvidence(ticket, requirement, authorRole));
         }
         if (authorRole is null) return missing; // The draft needs an author before it can be committed.
         if (!declared.Any(d => d.StageKey == "specialist-execution") && author?.Requirements is { } authorRequirements &&
             !roster.Members.Any(m => m.AgentInstallationId == author.AgentInstallationId && m.EmployeeId == author.OrganizationUserId?.ToString() &&
                 RoleTaxonomy.IsEligible(m, authorRequirements)))
             missing.Add(SprintTicketEvidence(ticket, new("specialist-execution", authorRole, authorRequirements.RequiredCapabilityKeys, null, true,
-                "The recorded author is unavailable.")));
+                "The recorded author is unavailable."), authorRole));
         bool Independent(AgentTeammate member) => member.AgentInstallationId != author?.AgentInstallationId &&
             member.EmployeeId != author?.OrganizationUserId?.ToString();
         void Require(string stage, string role, string reason, bool excludeAuthor, Guid? exact = null)
@@ -56,7 +55,7 @@ public sealed partial class SpecialistAgent
             if (missing.Any(d => d.StageKey == stage) || roster.Members.Any(m =>
                 (!exact.HasValue || m.EmployeeId == exact.ToString()) && (!excludeAuthor || Independent(m)) &&
                 RoleTaxonomy.IsEligible(m, requirements))) return;
-            missing.Add(SprintTicketEvidence(ticket, new(stage, role, requirements.RequiredCapabilityKeys, null, true, reason)));
+            missing.Add(SprintTicketEvidence(ticket, new(stage, role, requirements.RequiredCapabilityKeys, null, true, reason), authorRole));
         }
         if (!adaptive)
         {
@@ -73,7 +72,11 @@ public sealed partial class SpecialistAgent
         return missing;
     }
 
-    private static WorkTechnicalDelegationRecommendation SprintTicketEvidence(WorkItem ticket, WorkTechnicalDelegationRecommendation requirement)
+    private static string? SprintAuthorRole(WorkItem ticket) =>
+        ticket.Planning?.DelegationRecommendations.FirstOrDefault(d => d.StageKey == "specialist-execution")?.RequiredRoleKey ??
+        PrimaryExecutionAssignment(ticket)?.Requirements?.RequiredRoleKey;
+
+    private static WorkTechnicalDelegationRecommendation SprintTicketEvidence(WorkItem ticket, WorkTechnicalDelegationRecommendation requirement, string? authorRole)
     {
         var rationale = $"{ticket.Identifier} {ticket.Title} ({requirement.StageKey}, {requirement.RequiredRoleKey}). {requirement.Rationale}";
         if (ticket.Planning?.AcceptanceCriteria is { Count: > 0 } criteria)
@@ -81,7 +84,13 @@ public sealed partial class SpecialistAgent
         if (requirement.StageKey == "quality" && RoleTaxonomy.CoreRoleKey(requirement.RequiredRoleKey) == "software-qa")
         {
             rationale += "\nSprint readiness requires an eligible independent quality-stage assignee before dispatch. The task author implements the deliverable. QA starts verification when the exact candidate is available, uses authorized build and test evidence, and records an observed pass or failure against each criterion. Technical review and milestone acceptance retain their existing owners.";
-            return requirement with { Rationale = rationale, PreferredSpecializationKeys = requirement.PreferredSpecializationKeys
+            var capabilities = requirement.RequiredCapabilityKeys;
+            if (authorRole is not null && PlannedDeliveryReview.DeliversCode(ticket, authorRole))
+            {
+                rationale += " For the pinned code candidate the verifier must read the delivery and its evidence, execute the build or checks on authorized compute, and read the results. The hiring check must match these capabilities before assignment.";
+                capabilities = capabilities.Concat(["work.delivery.read.v1", "work.delivery.evidence.read.v1", "compute.execute.v1", "compute.read.v1"]).Distinct().ToArray();
+            }
+            return requirement with { Rationale = rationale, RequiredCapabilityKeys = capabilities, PreferredSpecializationKeys = requirement.PreferredSpecializationKeys
                 .Concat([VideoGameSpecializationKeys.BuildValidation, VideoGameSpecializationKeys.RegressionTesting]).Distinct().ToArray() };
         }
         return requirement with { Rationale = rationale };
@@ -131,7 +140,9 @@ public sealed partial class SpecialistAgent
                         Explain what the proposed role does, when it begins and ends, what pass/fail evidence it records, and who retains acceptance.
                         A declared specialist-execution author and an independent quality-stage verifier perform different work.
                         For reuse, compare actual role eligibility and independence as well as skills. Consider bounded coverage and sequencing.
-                        ExecutionRun dispatches the assigned stage; operating tools require their own authorized grants. Never request new authority here.
+                        Hiring matches required capabilities against the candidate's provided capabilities and approved operating grants.
+                        ExecutionRun dispatches the stage. Required compute and delivery grants are eligibility criteria; the proposal does not grant them.
+                        Preferred specializations describe the candidate sought and need not already be present on the roster.
                         Assess the revised proposedRoles including their actual timing and specializations. The previous deltas are historical.
                         An assigned quality stage requires its declared role even for a small workload. Build or merge skills alone cannot satisfy that assignment.
                         Distinguish the need to assign coverage before dispatch from when verification begins. Do not assume permanent or full-time workload.

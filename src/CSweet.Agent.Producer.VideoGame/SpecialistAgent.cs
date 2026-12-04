@@ -1246,7 +1246,7 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase
             return EmptySprintCandidateScope(pendingCandidates, currentCycle, decisions, digest, roster.LeadDisplayName);
         }
         var gapsBeforeEstimation = candidates.SelectMany(ticket => MissingDelegations(ticket)
-            .Select(requirement => SprintTicketEvidence(ticket, requirement))).ToArray();
+            .Select(requirement => SprintTicketEvidence(ticket, requirement, SprintAuthorRole(ticket)))).ToArray();
         candidates = EligibleCandidateScope(candidates, board.Items, estimationOnly: true).ToList();
         if (candidates.Count == 0)
             return await WaitForSprintStaffingAsync(workstreamId, boardId, teamId, plannedSprint, roster,

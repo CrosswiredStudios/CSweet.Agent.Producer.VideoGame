@@ -33,6 +33,9 @@ public sealed partial class BrickstormDeliveryTests
             Assert.Contains("Record the result", prompt);
             Assert.DoesNotContain("BRICK-99", prompt);
             Assert.Contains("proposedRoles", prompt);
+            var facts = JsonSerializer.Deserialize<JsonElement>(prompt);
+            var revised = Assert.Single(facts.GetProperty("proposedRoles").EnumerateArray());
+            Assert.Contains("compute.execute.v1", revised.GetProperty("RequiredCapabilities").EnumerateArray().Select(x => x.GetString()));
             Assert.Contains("Verify each named candidate when available", prompt);
             if (proseFirst && judgments == 1)
                 return Task.FromResult<object>(new { text = """
@@ -71,6 +74,8 @@ public sealed partial class BrickstormDeliveryTests
         Assert.Equal(response, proposal.Rationale);
         var qa = Assert.Single(proposal.Roles, r => r.RoleKey == "game-quality-assurance");
         Assert.Contains("build-validation", qa.PreferredSpecializationKeys);
+        Assert.Subset(qa.RequiredCapabilities.ToHashSet(), new HashSet<string> { "work.execution.run", "work.delivery.read.v1",
+            "work.delivery.evidence.read.v1", "compute.execute.v1", "compute.read.v1" });
         Assert.Contains("quality", qa.Purpose);
         Assert.Contains("Record the result", qa.Purpose);
         Assert.Equal(SprintStaffingFixture.CurrentRevision, Assert.Single(proposal.Evidence).SourceRevision);
@@ -194,7 +199,7 @@ public sealed partial class BrickstormDeliveryTests
             WorkItem[] items = needsQa ? [development, qa, later] : [development, later];
             if (qualityStageOnly)
                 items = [development with { Planning = development.Planning! with { DelegationRecommendations =
-                    [new("quality", "game-quality-assurance", ["work.execution.run"], null, true, "Independent verification is required for this deliverable.")] } }, later];
+                    [.. development.Planning.DelegationRecommendations, new("quality", "game-quality-assurance", ["work.execution.run"], null, true, "Independent verification is required for this deliverable.")] } }, later];
             WorkItem Ticket(string label, string title, string role, Guid? sprintId, params Guid[] dependsOn) =>
                 new(Guid.NewGuid(), boardId, null, sprintId, "Task", title, title, "Ready", "High", null, 0, 1, null)
                 {
@@ -217,7 +222,7 @@ public sealed partial class BrickstormDeliveryTests
                     { PlanningCycles = new Dictionary<Guid, ProducerPlanningCycleState> { [Project] = cycle } })
             };
             var roster = new AgentTeamContext(Team.ToString(), "games", "Games", 4, _manager.ToString(), "Marcus", [], [], 0, false);
-            Baseline = Review("Approved", [Role("game-producer")], []) with
+            Baseline = Review("Approved", qualityStageOnly ? [Role("game-producer"), Role("game-engineer")] : [Role("game-producer")], []) with
                 { RequesterOrganizationUserId = _manager, WorkstreamId = null };
             Reviews.Add(Baseline);
             var states = new Dictionary<string, AgentOperatingStateResponse> { [ProjectStateKeys.Portfolio("producer")] = state };

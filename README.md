@@ -1,6 +1,6 @@
-# Producer 6.24.9
+# Producer 6.24.10
 
-Gabriel revises sprint staffing requests using ticket acceptance criteria and the roles responsible for verification. [Release notes](releases/6.24.9.md)
+Gabriel revises sprint staffing requests using ticket acceptance criteria and the roles responsible for verification. [Release notes](releases/6.24.10.md)
 
 Gabriel keeps a reopened secondary refinement available while reassessing kickoff staffing and the first eligible Epic. [Release notes](releases/6.24.3.md)
 
