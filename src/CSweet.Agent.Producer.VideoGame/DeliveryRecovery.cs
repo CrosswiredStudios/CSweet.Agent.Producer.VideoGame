@@ -23,7 +23,7 @@ public sealed partial class SpecialistAgent
             {
                 var stage = item.Stages.SingleOrDefault(x => x.StageKey == item.CurrentStageKey && x.Traversal == item.Traversal);
                 if (stage is null || (stoppedStage.HasValue && stage.Id != stoppedStage)) continue;
-                var request = CheckpointRepair(board.Id, execution.Id, stage) ?? CorrectableDeliveryRetry(board.Id, execution.Id, stage);
+                var request = ReviewProofRepair(board.Id, execution.Id, stage) ?? CheckpointRepair(board.Id, execution.Id, stage) ?? CorrectableDeliveryRetry(board.Id, execution.Id, stage);
                 if (request is null && stage.LatestOutcome?.Diagnostics?.Contains(TicketConversations.Discussion.Waiting) == true)
                 {
                     var comments = await TicketConversations.Discussion.ReadAsync(board.Id, item.WorkItemId, context, token);
@@ -36,6 +36,33 @@ public sealed partial class SpecialistAgent
             }
         }
         return resumed;
+    }
+
+    private sealed record ProofPair(string FindingId, string RegressionCommand, string? NegativeControlCommand);
+    private sealed record ProofReport(string Checkpoint, string SourceFingerprint, long AssignmentRevision, ProofPair[] Pairs);
+
+    internal static RetryWorkStageExecutionRequest? ReviewProofRepair(Guid boardId, Guid executionId, WorkStageExecutionResponse stage)
+    {
+        if (stage is not { Status: "Blocked", StageType: "AgentExecution", StageKey: "specialist-execution" or "development",
+            PrincipalKind: "AgentInstallation", AgentInstallationId: not null, AssignmentRevision: > 0, AttemptCount: > 0,
+            LatestOutcome: { Disposition: WorkExecutionDispositions.Blocked, OutcomeCode: "blocked" } outcome } ||
+            outcome.StageExecutionId != stage.Id || outcome.AttemptId == Guid.Empty ||
+            outcome.Diagnostics is not ["development.review_proof.command_pair"] || outcome.Output.ValueKind != JsonValueKind.Object)
+            return null;
+        ProofReport? report;
+        try { report = outcome.Output.Deserialize<ProofReport>(JsonSerializerOptions.Web); }
+        catch (JsonException) { return null; }
+        if (report?.Checkpoint is not { Length: 40 or 64 } digest || !digest.All(Uri.IsHexDigit) ||
+            report.SourceFingerprint is not { Length: 64 } source || !source.All(Uri.IsHexDigit) ||
+            report.AssignmentRevision != stage.AssignmentRevision || report.Pairs is not { Length: > 0 } ||
+            outcome.Evidence is not [{ Kind: "checkpoint", Value: var retained }] || retained != digest ||
+            report.Pairs.Any(p => p is null || !System.Text.RegularExpressions.Regex.IsMatch(p.FindingId ?? "", @"^R[1-9][0-9]*\.[1-9][0-9]*$") ||
+                string.IsNullOrWhiteSpace(p.RegressionCommand))) return null;
+        var examples = string.Join("\n", report.Pairs.Select(p => $"{p.FindingId}: passing [{p.RegressionCommand}], submitted control [{p.NegativeControlCommand ?? "(missing)"}]"));
+        var reason = $"Review proof repair from checkpoint {digest} source {source}\nRetain the candidate and its passing checks. For each malformed pair, append fixture arguments to the entire passing command and verify its named failing assertion. Recheck every finding before publication. Submitted pairs:\n{examples}";
+        return new(boardId, executionId, stage.Id, $"producer-proof-repair:{stage.Id:N}:{stage.AssignmentRevision}",
+            reason.Length <= 1000 ? reason : reason[..997] + "...")
+            { ExpectedAssignmentRevision = stage.AssignmentRevision };
     }
 
     internal static RetryWorkStageExecutionRequest? CheckpointRepair(Guid boardId, Guid executionId, WorkStageExecutionResponse stage)

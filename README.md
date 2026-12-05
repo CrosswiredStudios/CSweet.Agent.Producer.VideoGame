@@ -1,6 +1,6 @@
-# Producer 6.24.12
+# Producer 6.24.13
 
-Gabriel can return duplicate tickets as explicit duplicate and survivor pairs from the complete current Story, including tickets retained from an earlier review. [Release notes](releases/6.24.12.md)
+Gabriel can return duplicate tickets as explicit duplicate and survivor pairs from the complete current Story, including tickets retained from an earlier review. [Release notes](releases/6.24.13.md)
 
 Gabriel keeps a reopened secondary refinement available while reassessing kickoff staffing and the first eligible Epic. [Release notes](releases/6.24.3.md)
 
