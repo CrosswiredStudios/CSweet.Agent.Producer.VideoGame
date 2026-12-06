@@ -116,6 +116,7 @@ public sealed partial class SpecialistAgent
     internal sealed record OutcomeVerification(string Source, bool Planned, bool Verified, IReadOnlyList<Guid> AcceptancePlans);
     internal sealed record ReviewEffects(string? Story, bool DraftAhead, bool KeepDraft, string Guidance, string Basis)
     {
+        public StoryReviewDraft? RevisionSource { get; init; }
         public IReadOnlyDictionary<string,string>? RetiredTickets { get; init; }
         public IReadOnlyDictionary<string,string>? TicketCorrections { get; init; }
         public PersonalTodoDependency? Dependency { get; init; }
@@ -523,21 +524,22 @@ public sealed partial class SpecialistAgent
         if (admissionKey is not null && settled is null && current.Decision.Disposition is null or "select")
             current = (await store.MergeAsync<ReviewReceipt>(admissionKey, "game.planning.review.v1", 1, prior => prior ?? current,
                 new Dictionary<string,string>(), "admission:" + ProducerPolicyFingerprint.Digest(admissionKey), token)).Payload;
-        var returningDraft = admitting && current.Story == draft!.Story.ProposalKey &&
+        var returningDraft = draft is not null && current.Story == draft.Story.ProposalKey &&
             current.Decision.Disposition is (null or "select") && !current.Decision.KeepDraft;
         var pendingBuild = current.Decision.Disposition == "wait" ? current.Evidence.FirstOrDefault(f => f.Kind == "pending-build-resource") : null;
-        await ApplyReviewEffectsAsync(current, cycle, roster, handoff, context, token, new(Settings.GetGuid("llmProviderId")!.Value, Settings.GetString("llmModel")),
+        var decisionWait = await ApplyReviewEffectsAsync(current, cycle, roster, handoff, context, token, new(Settings.GetGuid("llmProviderId")!.Value, Settings.GetString("llmModel")),
             returningDraft, hasDependency: pendingBuild is not null);
         return new(current.Story, current.Decision.DraftAhead, current.Decision.KeepDraft, current.Decision.NextGoal + " " +
             string.Join(" ", current.Decision.Actions.Select(a => a.Rationale).Append(current.Decision.DraftRevisionReason)).TrimEnd(), current.Digest)
         {
+            RevisionSource = returningDraft ? draft : null,
             RetiredTickets = current.Decision.RetireDuplicates is { Count: > 0 } pairs && draft != null
                 ? pairs.ToDictionary(pair => draft.Tasks[pair.DuplicateIndex].ProposalKey, pair => draft.Tasks[pair.SurvivorIndex].ProposalKey) : null,
             TicketCorrections = current.Decision.Corrections is { Count: > 0 } corrections && reviewTasks != null
                 ? corrections.ToDictionary(c => reviewTasks[c.TicketIndex].ProposalKey, c => c.Reason) : null,
             AdditionalDrafts = (current.Decision.AdditionalDraftCandidates ?? []).Select(i => candidateKeys[i]).ToArray(),
             Disposition = current.Decision.Disposition,
-            Dependency = pendingBuild is null ? null : new(ResourceCapabilities.Changed, pendingBuild.Id, "Pending")
+            Dependency = decisionWait ?? (pendingBuild is null ? null : new(ResourceCapabilities.Changed, pendingBuild.Id, "Pending"))
         };
     }
 
@@ -715,10 +717,17 @@ public sealed partial class SpecialistAgent
         return value;
     }
 
-    internal static async Task ApplyReviewEffectsAsync(ReviewReceipt receipt, GameProductionPlanningCycleV1 cycle,
+    internal static async Task<PersonalTodoDependency?> ApplyReviewEffectsAsync(ReviewReceipt receipt, GameProductionPlanningCycleV1 cycle,
         AgentTeamContext roster, ProducerAcceptedHandoff handoff, AgentRuntimeContext context, CancellationToken token, AgentLlmSelection? resolutionModel = null,
         bool returningDraft = false, bool hasDependency = false)
     {
+        PersonalTodoDependency? decisionWait = null;
+        void ObserveDecision(ReviewActionReceipt effect)
+        {
+            if (receipt.Decision.Disposition == "wait" && effect.Status == DecisionStatuses.Pending &&
+                effect.Kind is "escalate" or "ceo-hold" or "qa-disposition")
+                decisionWait ??= new(WorkstreamEventNames.DecisionDecidedV1, effect.Id, effect.Status);
+        }
         var awaitingResult = receipt.Decision.Disposition == "wait" && receipt.Evidence.Any(f => f.AwaitingResult);
         if (!hasDependency && !awaitingResult && receipt.Decision.Disposition is "refine" or "wait" && !receipt.Decision.Actions.Any(a => a.Kind is "refine" or "clarify-scope" or "ask-implementer" or "consult" or "hire" or "spend" or "qa-disposition" or "escalate" or "ceo-hold"))
         {
@@ -746,7 +755,11 @@ public sealed partial class SpecialistAgent
                 evidence = refs.Where(f => f.Kind != "proposal").Select(f => f.Id).Order() }));
             if (recorded != null && !protectedAction) continue;
             var previous = protectedAction ? await context.Platform.ReadOperatingStateAsync<ReviewProposals>(registryKey, token) : null;
-            if (previous?.Payload.Actions.Any(p => p.ProposalKey == key || p.Intent == intent) == true) continue;
+            if (previous?.Payload.Actions.FirstOrDefault(p => p.ProposalKey == key || p.Intent == intent) is { } retained)
+            {
+                ObserveDecision(retained);
+                continue;
+            }
             var spend = action.Kind == "spend" ? new ApprovalProposalRequest("game-experiment-spend", action.Rationale,
                 JsonSerializer.Serialize(new { cycle.WorkstreamId, cycle.ApprovedPackageDigest, proposal = key, evidence = refs }),
                 "Financial", key) : null;
@@ -760,6 +773,7 @@ public sealed partial class SpecialistAgent
                         new Dictionary<string,string>(), key + ":register", token);
                 await journal.MergeAsync<ReviewActionReceipt>(key, "game.review-action.v1", 1,
                     old => old ?? bound, new Dictionary<string,string>(), key + ":receipt", token);
+                ObserveDecision(bound);
             }
             if (action.Kind == "hire")
             {
@@ -853,6 +867,7 @@ public sealed partial class SpecialistAgent
                 await Record(decision.Id, decision.Status);
             }
         }
+        return decisionWait;
     }
 
     private sealed class PlanningDependencyPendingException(string message) : Exception(message);

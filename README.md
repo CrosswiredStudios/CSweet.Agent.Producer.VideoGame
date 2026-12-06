@@ -1,6 +1,6 @@
-# Producer 6.24.13
+# Producer 6.24.14
 
-Gabriel can return duplicate tickets as explicit duplicate and survivor pairs from the complete current Story, including tickets retained from an earlier review. [Release notes](releases/6.24.13.md)
+When Gabriel waits for a planning decision, the decision wakes his original commitment for reassessment. [Release notes](releases/6.24.14.md)
 
 Gabriel keeps a reopened secondary refinement available while reassessing kickoff staffing and the first eligible Epic. [Release notes](releases/6.24.3.md)
 
