@@ -127,18 +127,26 @@ public sealed partial class ProgressivePlanningTests
         Assert.Contains(story, admitted.Progress.DetailedStoryKeys);
     }
 
-    [Fact]
-    public async Task PrismBreakDetachedCompletedStoryReachesAdmissionBeforeCachedWait()
+    [Theory]
+    [InlineData(1, false, true, true)]
+    [InlineData(0, true, true, true)]
+    [InlineData(0, false, true, false)]
+    [InlineData(0, true, false, false)]
+    public async Task PrismBreakDetachedCompletedStoryReachesAdmissionBeforeCachedWait(
+        int retries, bool reopened, bool sameBasis, bool shouldReview)
     {
         var f = new Fixture(adaptive: true);
         var first = await f.Review(null);
         var request = Assert.Single(f.Starts).Artifact!;
         f.CompleteRefinement();
+        var answer = f.Refinement!.Turns.Last();
         var completed = f.Refinement! with {
             SourceKind = "Board",
             Turns = [new(Guid.NewGuid(), 0, f.Session.Initiator.OrganizationUserId, "Continue", "Refine the chosen Story",
                 DateTimeOffset.UtcNow, new(request.Type, request.SchemaVersion, request.Key, request.PageOrdinal,
-                    request.IsFinalPage, request.Payload, "original-request")), .. f.Refinement!.Turns]
+                    request.IsFinalPage, request.Payload, "original-request")),
+                .. (reopened ? new[] { answer with { Ordinal = 1, Disposition = "Blocked", Artifact = null } } : []),
+                answer with { Ordinal = 2 }]
         };
         f.Refinement = completed;
         f.Runtime.RegisterCapability<ListAgentCoordinationRequest, AgentCoordinationSessions>(
@@ -146,15 +154,44 @@ public sealed partial class ProgressivePlanningTests
                 Assert.Equal(f.Cycle.BoardId, query.BoardContributions!.BoardId);
                 return Task.FromResult(new AgentCoordinationSessions([]) { Contributions = new([completed.Id], null) });
             });
-        var detached = first.Progress with { RefinementSessionId = null, PendingStoryKey = null, StoryRetries = 1,
-            AdmissionReviewBasis = null, StoryRetryReason = "Invalid task index" };
+        var detached = first.Progress with { RefinementSessionId = null, PendingStoryKey = null, StoryRetries = retries,
+            AcceptedBases = sameBasis ? first.Progress.AcceptedBases : new Dictionary<string,string> { [first.Progress.PendingStoryKey!] = "superseding basis" },
+            AdmissionReviewBasis = null, StoryRetryReason = retries > 0 ? "Invalid task index" : null };
         var result = await SpecialistAgent.AdvanceProgressivePlanningAsync(f.Cycle.BoardId, f.Roster, f.Cycle,
             [], f.Member, f.Session, f.Artifact, f.Outline, detached, f.Runtime.CreateContext(), default,
             (_, _, _, _, _, draft) => Task.FromResult(draft is null
                 ? new SpecialistAgent.ReviewEffects(null, false, false, "Cached pause from before the specialist reply", "old") { Disposition = "wait" }
                 : new SpecialistAgent.ReviewEffects(draft.Story.ProposalKey, false, true, "Reviewed returned evidence", "new")));
-        Assert.Equal(completed.Id, result.Session?.Id);
+        Assert.Null(result.Blocker);
+        if (shouldReview) Assert.Equal(completed.Id, result.Session?.Id);
+        else Assert.Equal("Cached pause from before the specialist reply", result.Waiting);
         Assert.Single(f.Starts);
+    }
+
+    [Fact]
+    public async Task Rereading_the_published_story_preserves_the_failed_successor_for_recovery()
+    {
+        var f = new Fixture(adaptive: true);
+        var kickoff = await f.Review(null);
+        f.CompleteRefinement();
+        var first = await f.Review(kickoff.Progress);
+        var published = first.Progress with { LastPublishedSessionId = first.Session!.Id, ScheduledArtifactDigest = f.DetailArtifact!.Digest };
+        var ahead = await f.Review(published);
+        var story = ahead.Progress.DraftStoryKey!;
+        var failed = f.Refinement! with { Status = "Blocked" };
+        f.Refinement = failed;
+        var interrupted = published with { FailedStorySessionId = failed.Id, StoryRetries = 1, StoryRetryReason = "Invalid draft",
+            AcceptedBases = new Dictionary<string,string>(published.AcceptedBases) { [story] = ahead.Progress.DraftBasis! } };
+        var result = await SpecialistAgent.AdvanceProgressivePlanningAsync(f.Cycle.BoardId, f.Roster, f.Cycle,
+            [], f.Member, f.Session, f.Artifact, f.Outline, interrupted, f.Runtime.CreateContext(), default,
+            (_, _, _, _, _, _) => Task.FromResult(new SpecialistAgent.ReviewEffects(null, true, false, "Waiting for direction", "prior") { Disposition = "wait" }),
+            new SpecialistAgent.OwnershipReview([], []));
+        Assert.Null(result.Blocker);
+        Assert.Equal("Waiting for direction", result.Waiting);
+        Assert.Equal(failed.Id, result.Progress.FailedStorySessionId);
+        Assert.Equal(1, result.Progress.StoryRetries);
+        Assert.Equal("Invalid draft", result.Progress.StoryRetryReason);
+        Assert.Equal(2, f.Starts.Count);
     }
 
     [Fact]

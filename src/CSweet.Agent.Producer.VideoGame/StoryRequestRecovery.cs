@@ -50,7 +50,8 @@ public sealed partial class SpecialistAgent
 
     private static async Task<ProgressiveAdvance> RecoverStoryRequestAsync(Guid boardId, GameProductionPlanningCycleV1 cycle,
         AgentCoordinationSession authority, ProgressiveEvidence evidence, GameTechnicalDeliveryProposalV1 outline,
-        ProgressivePlanningProgress progress, string direction, OwnershipReview? ownership, AgentRuntimeContext context, CancellationToken token)
+        ProgressivePlanningProgress progress, string direction, OwnershipReview? ownership, AgentRuntimeContext context, CancellationToken token,
+        bool findReturnedRetry = false)
     {
         var matches = new List<StoryAttempt>();
         StoryAttempt? failedAttempt = null;
@@ -74,6 +75,10 @@ public sealed partial class SpecialistAgent
                 original.TeamId != cycle.TeamId || original.ApprovedPackageId != cycle.ApprovedPackageId ||
                 original.ApprovedPackageVersion != cycle.ApprovedPackageVersion || original.ApprovedPackageDigest != cycle.ApprovedPackageDigest ||
                 original.PlanningFingerprint != cycle.PlanningFingerprint) return;
+            if (findReturnedRetry && (session.Status != "Completed" || progress.AdditionalDrafts.ContainsKey(key) ||
+                (scope.ReviewDirectionsDigest ?? scope.DirectionsDigest) != direction ||
+                !session.Turns.Any(t => t.SpeakerOrganizationUserId == session.Target.OrganizationUserId &&
+                    t.Disposition == "Blocked" && t.Artifact is null))) return;
             if (failedAttempt is not null && (session.Id == failedAttempt.Session.Id || session.Status != "Completed" ||
                 key != failedAttempt.Scope.StoryKey || scope.DraftBasis != failedAttempt.Scope.DraftBasis)) return;
             matches.Add(new(session, artifact, scope));
@@ -118,6 +123,14 @@ public sealed partial class SpecialistAgent
                 continue;
             }
             valid.Add(attempt);
+        }
+        if (findReturnedRetry)
+        {
+            if (valid.Count == 0) return new(progress);
+            if (valid.Count > 1) return new(progress, Blocker: MissingStoryAttempts);
+            var recovered = valid.Single();
+            return new(progress with { RefinementSessionId = recovered.Session.Id, PendingStoryKey = recovered.Scope.StoryKey,
+                FailedStorySessionId = recovered.Session.Id, StoryRetries = 1 });
         }
         // Installation recovery can reopen a previously exhausted coordination before
         // the Producer wakes. Its transport status does not establish kickoff priority.
