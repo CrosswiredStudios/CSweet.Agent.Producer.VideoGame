@@ -245,15 +245,19 @@ public sealed partial class SpecialistAgent
             AgentCoordinationSession? currentSession = null;
             AgentCoordinationArtifact? currentArtifact = null;
             GameTechnicalDeliveryProposalV1 current = outline;
+            var detachedRequest = evidence.Adaptive && progress.StoryRetries == 0 && progress.PendingStoryKey is null &&
+                progress.FailedStorySessionId is null && progress.DraftSessionId is null &&
+                progress.RefinementSessionId == progress.LastPublishedSessionId &&
+                progress.AcceptedBases.Keys.Any(key => !progress.DetailedStoryKeys.Contains(key) && !progress.AdditionalDrafts.ContainsKey(key));
             // Older Producers retained a validated return for review but also kept the failure that
             // preceded it. Re-read the later, exactly bound draft through normal admission.
             if (RetainedReviewSession(progress, directionReview?.ReviewedDirectionsDigest ?? evidence.DirectionsDigest) is Guid reviewedDraft)
                 progress = progress with { RefinementSessionId = reviewedDraft, PendingStoryKey = progress.DraftStoryKey };
-            else if (progress.StoryRetries > 0 && (progress.PendingStoryKey is null ||
+            else if (detachedRequest || progress.StoryRetries > 0 && (progress.PendingStoryKey is null ||
                 progress.StoryRetries > 5 && progress.FailedStorySessionId is Guid failed && failed == progress.RefinementSessionId))
             {
                 var recovery = await RecoverStoryRequestAsync(boardId, cycle, outlineSession, evidence, outline, progress,
-                    directionReview?.ReviewedDirectionsDigest ?? evidence.DirectionsDigest, ownership, context, token);
+                    directionReview?.ReviewedDirectionsDigest ?? evidence.DirectionsDigest, ownership, context, token, detachedRequest);
                 if (recovery.Waiting is not null || recovery.Blocker is not null) return recovery;
                 progress = recovery.Progress;
             }
@@ -345,8 +349,10 @@ public sealed partial class SpecialistAgent
                             StoryRetries = 0, FailedStorySessionId = null, StoryRetryReason = null },
                             Waiting: "The Producer selected different work. The provisional refinement is retained outside the board.") { OwnNextStep = true };
                 }
-                progress = progress with { DetailedStoryKeys = currentEvidence.DetailedStoryKeys, PendingStoryKey = null, AdmissionReviewBasis = null,
-                    StoryRetries = 0, StoryRetryReason = null, FailedStorySessionId = null };
+                // Reading the last published proposal cannot resolve a failure in a later request.
+                if (progress.PendingStoryKey is not null || sessionId != progress.LastPublishedSessionId)
+                    progress = progress with { StoryRetries = 0, StoryRetryReason = null, FailedStorySessionId = null };
+                progress = progress with { DetailedStoryKeys = currentEvidence.DetailedStoryKeys, PendingStoryKey = null, AdmissionReviewBasis = null };
                 if (progress.ScheduledArtifactDigest != currentArtifact.Digest || needsAuthorityReconciliation)
                     return new(progress, currentSession) { ReviewedAuthorityQuestions = reviewedQuestions };
             }

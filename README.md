@@ -1,6 +1,6 @@
-# Producer 6.24.14
+# Producer 6.24.15
 
-When Gabriel waits for a planning decision, the decision wakes his original commitment for reassessment. [Release notes](releases/6.24.14.md)
+Gabriel can recover a completed planning retry from the board when his saved state has lost its link to the review. [Release notes](releases/6.24.15.md)
 
 Gabriel keeps a reopened secondary refinement available while reassessing kickoff staffing and the first eligible Epic. [Release notes](releases/6.24.3.md)
 
