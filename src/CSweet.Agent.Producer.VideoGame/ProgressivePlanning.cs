@@ -407,11 +407,17 @@ public sealed partial class SpecialistAgent
             if (evidence.Adaptive && !candidates.Any(c => c.ProposalKey == next))
                 return new(progress, Waiting: "The selected scope has an unresolved planning responsibility. Gabriel and Victor are reconciling it; independent work remains eligible.");
             var direction = directionReview?.ReviewedDirectionsDigest ?? evidence.DirectionsDigest;
-            Task<AgentCoordinationSession> RequestStoryAsync(string storyKey, string draftBasis) =>
-                OpenStoryRequestAsync(storyKey, draftBasis, candidates.FirstOrDefault(c => c.ProposalKey == storyKey)?.Title ?? storyKey,
-                    evidence.Adaptive && progress.DraftStoryKey == storyKey ? progress.DraftSessionId : null,
+            Task<AgentCoordinationSession> RequestStoryAsync(string storyKey, string draftBasis)
+            {
+                var previousSession = evidence.Adaptive && progress.DraftStoryKey == storyKey ? progress.DraftSessionId : null;
+                var reviewed = assessment?.RevisionSource;
+                var revising = reviewed is not null && reviewed.SessionId == previousSession && reviewed.Story.ProposalKey == storyKey;
+                return OpenStoryRequestAsync(storyKey, draftBasis, candidates.FirstOrDefault(c => c.ProposalKey == storyKey)?.Title ?? storyKey,
+                    previousSession,
                     assessment?.Guidance + (progress.StoryRetryReason is { } previous ? " The previous attempt could not be used: " + previous + " Correct that in this attempt." : ""),
-                    current.ProposalDigest, progress.AcceptedBases);
+                    current.ProposalDigest, progress.AcceptedBases, revising ? assessment!.TicketCorrections : null,
+                    revising ? reviewed!.ArtifactDigest : null, revising ? assessment!.RetiredTickets : null);
+            }
             async Task<AgentCoordinationSession> OpenStoryRequestAsync(string storyKey, string draftBasis, string title,
                 Guid? previousDraft, string guidance, string parentDigest, IReadOnlyDictionary<string,string> bases, IReadOnlyDictionary<string,string>? corrections = null, string? previousDigest = null, IReadOnlyDictionary<string,string>? retired = null)
             {
@@ -426,8 +432,15 @@ public sealed partial class SpecialistAgent
                     BoundedMutationKey("progressive-story:" + OwnershipContractRevision + ":" + evidence.ScopeKey + ":" + evidence.OutlineDigest + ":" + storyKey + (evidence.Adaptive ? ":" + draftBasis + ":" + parentDigest : "") + RegenerationSuffix(progress.StoryRetries)),
                     ProgressiveRequestArtifact(cycle, members, request, title)), token);
             }
-            string BasisFor(string storyKey) => ProducerPolicyFingerprint.Digest(JsonSerializer.Serialize(new {
-                refinementContract = OwnershipContractRevision, evidence.OutlineDigest, current.ProposalDigest, review = assessment?.Basis, direction, next = storyKey }));
+            string BasisFor(string storyKey)
+            {
+                var basis = ProducerPolicyFingerprint.Digest(JsonSerializer.Serialize(new {
+                    refinementContract = OwnershipContractRevision, evidence.OutlineDigest, current.ProposalDigest, review = assessment?.Basis, direction, next = storyKey }));
+                // Preserve existing request keys for new Stories. Revisions bind to the exact return being edited.
+                return assessment?.RevisionSource is { } source && source.Story.ProposalKey == storyKey
+                    ? ProducerPolicyFingerprint.Digest(JsonSerializer.Serialize(new { basis, source.SessionId, source.ArtifactDigest }))
+                    : basis;
+            }
             var extras = new Dictionary<string, ProvisionalStory>(progress.AdditionalDrafts);
             if (progress.DraftStoryKey is string former && former != next && progress.DraftSessionId is Guid previous &&
                 progress.DraftDirection is string previousDirection && progress.DraftBasis is string previousBasis)
@@ -458,6 +471,7 @@ public sealed partial class SpecialistAgent
             }
             var basis = BasisFor(next);
             if (progress.DraftSessionId is Guid draft && progress.DraftStoryKey == next && progress.DraftDirection == direction &&
+                assessment?.RevisionSource?.SessionId != draft &&
                 (progress.DraftBasis == basis || assessment?.KeepDraft == true && progress.DraftBasis != null))
             {
                 if (!accepted) return new(progress, Waiting: "The next Story is provisional while the current increment is running.");
