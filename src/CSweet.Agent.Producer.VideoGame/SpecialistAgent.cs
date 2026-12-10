@@ -734,7 +734,7 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase
                 (existing.WorkContext.BoardId is null || workContext.BoardId is null || existing.WorkContext.BoardId == workContext.BoardId))
             {
                 // This specific exhausted operation has a new storage path. Keep every other stop and its retry budget intact.
-                if (!await AuthorizeContinuationRecoveryAsync(existing, "document-review-v1", context, cancellationToken)) return existing;
+                if (!await AuthorizeContinuationRecoveryAsync(existing, "paged-planning-state-v1", context, cancellationToken)) return existing;
                 resourceDependencyChanged = true;
             }
             var dependencyChanged = (resourceDependencyChanged || dependencyChangedAt > existing.UpdatedAt) && existing.WorkContext?.WorkstreamId == workContext.WorkstreamId &&

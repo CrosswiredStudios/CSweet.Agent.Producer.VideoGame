@@ -1,6 +1,6 @@
 # Producer 6.24.17
 
-Gabriel checkpoints planning reviews and sends Victor a pinned revision with the Story handoff. [Release notes](releases/6.24.17.md)
+Gabriel saves planning records of any size in pages and shares Story reviews with Victor as pinned handoff documents. [Release notes](releases/6.24.17.md)
 
 Gabriel keeps a reopened secondary refinement available while reassessing kickoff staffing and the first eligible Epic. [Release notes](releases/6.24.3.md)
 

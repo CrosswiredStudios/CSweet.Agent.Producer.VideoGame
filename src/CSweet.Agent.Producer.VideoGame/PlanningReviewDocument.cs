@@ -8,11 +8,42 @@ namespace CSweet.Agent.Producer.VideoGame;
 
 public sealed partial class SpecialistAgent
 {
-    private const string ReviewType = "video-game.story-review.v1";
+    // A handoff reference is a readable record shared with Victor as an exact revision. The platform keeps
+    // handoff references out of the approval queue because they carry context rather than a deliverable.
+    private const string ReviewType = "video-game.story-review.handoff.v1";
+    private const string StructuredDataFence = "\n\n```json\n";
+    internal const string StoryReviewField = "storyReview";
+
+    private static void RemoveStoryReview(System.Text.Json.Nodes.JsonObject payload)
+    {
+        if (payload[StoryReviewField] is not { } review) return;
+        var documentId = review["documentId"]?.GetValue<Guid>();
+        payload.Remove(StoryReviewField);
+        if (payload["documentReferences"] is System.Text.Json.Nodes.JsonArray references)
+            foreach (var stale in references.Where(r => r?["documentId"]?.GetValue<Guid>() == documentId).ToArray())
+                references.Remove(stale);
+    }
+
     private sealed record StoryReviewDocument(string PlanningFingerprint, Guid BoardId, string StoryKey, string OutlineDigest,
         Guid? PreviousDraft, string? PreviousDigest, string Guidance, IReadOnlyDictionary<string,string>? Corrections);
-    private static string ReviewMarkdown<T>(string title, T body) =>
-        "# " + title + "\n\n```json\n" + JsonSerializer.Serialize(body, JsonSerializerOptions.Web) + "\n```";
+
+    internal static string StoryReviewMarkdown(string storyKey, string guidance, IReadOnlyDictionary<string,string>? corrections,
+        object structured)
+    {
+        var text = new StringBuilder();
+        text.Append("# Story planning review: ").Append(storyKey).Append("\n\n");
+        text.Append("Gabriel's review of the current draft for this Story. Victor applies it when refining the increment; ")
+            .Append("it grants no execution authority and changes no approved scope.\n\n");
+        text.Append("## Guidance\n\n").Append(string.IsNullOrWhiteSpace(guidance) ? "No additional guidance." : guidance.Trim()).Append("\n\n");
+        text.Append("## Ticket corrections\n\n");
+        if (corrections is not { Count: > 0 }) text.Append("No ticket-level corrections.\n");
+        else foreach (var (ticket, correction) in corrections.OrderBy(pair => pair.Key, StringComparer.Ordinal))
+            text.Append("- **").Append(ticket).Append("**: ").Append(correction.ReplaceLineEndings(" ").Trim()).Append('\n');
+        // The structured copy is always the final block so both agents can verify it against the revision digest.
+        text.Append("\n## Planning data").Append(StructuredDataFence)
+            .Append(JsonSerializer.Serialize(structured, JsonSerializerOptions.Web)).Append("\n```");
+        return text.ToString();
+    }
 
     private static T ReadReviewBody<T>(ArtifactDocument document, CollaborationDocumentReference pin, GameProductionPlanningCycleV1 cycle,
         string type)
@@ -22,57 +53,69 @@ public sealed partial class SpecialistAgent
             document.TeamId != cycle.TeamId || revision == null || revision.ContentSha256 != pin.ContentSha256 ||
             !string.Equals(Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(revision.Content))), pin.ContentSha256, StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("The pinned planning review does not match its project, revision and digest.");
-        const string fence = "\n\n```json\n";
-        var start = revision.Content.IndexOf(fence, StringComparison.Ordinal);
+        var start = revision.Content.LastIndexOf(StructuredDataFence, StringComparison.Ordinal);
         if (start < 0 || !revision.Content.EndsWith("\n```", StringComparison.Ordinal))
             throw new InvalidOperationException("The pinned review has no structured planning data.");
-        return JsonSerializer.Deserialize<T>(revision.Content.AsSpan(start + fence.Length, revision.Content.Length - 4 - start - fence.Length), JsonSerializerOptions.Web)
-            ?? throw new JsonException("Missing planning review data.");
+        var json = revision.Content.AsSpan(start + StructuredDataFence.Length, revision.Content.Length - 4 - start - StructuredDataFence.Length);
+        return JsonSerializer.Deserialize<T>(json, JsonSerializerOptions.Web) ?? throw new JsonException("Missing planning review data.");
     }
 
-    private static async Task<CollaborationDocumentReference> SaveReviewDocumentAsync<T>(GameProductionPlanningCycleV1 cycle, string title,
-        string type, T body, AgentRuntimeContext context, CancellationToken token)
+    private static async Task<CollaborationDocumentReference> SaveStoryReviewAsync(GameProductionPlanningCycleV1 cycle,
+        StoryReviewDocument review, AgentRuntimeContext context, CancellationToken token)
     {
-        var content = ReviewMarkdown(title, body);
-        var key = AgentOperatingStateKey.Create("producer-review-doc:v1", new { cycle.WorkstreamId, cycle.TeamId, type, content });
-        var document = await context.Platform.Artifacts.CreateAsync(new(title, content, type, key)
+        var content = StoryReviewMarkdown(review.StoryKey, review.Guidance, review.Corrections, review);
+        // Identical content after a restart resolves to the same document instead of creating another one.
+        var key = AgentOperatingStateKey.Create("producer-review-doc:v2", new { cycle.WorkstreamId, cycle.TeamId, ReviewType, content });
+        var document = await context.Platform.Artifacts.CreateAsync(new("Story planning review: " + review.StoryKey, content, ReviewType, key)
             { WorkstreamId = cycle.WorkstreamId, TeamId = cycle.TeamId }, token);
         var first = document.Revisions.Single(r => r.Number == 1);
+        if (first.Content != content) throw new InvalidOperationException("The retained planning review has different content.");
         var pin = new CollaborationDocumentReference(document.Id, first.Id, first.ContentSha256);
-        if (first.Content != content) throw new InvalidOperationException("The retained planning document has different content.");
-        _ = ReadReviewBody<T>(document, pin, cycle, type);
+        _ = ReadReviewBody<StoryReviewDocument>(document, pin, cycle, ReviewType);
         return pin;
     }
-    private sealed record PlanningStatePointer(CollaborationDocumentReference Document);
-    private const string PointerSchema = "game.review-document.v1";
-    private static async Task<T?> ReadPlanningValueAsync<T>(AgentOperatingStateResponse? row, string type, GameProductionPlanningCycleV1 cycle,
-        AgentRuntimeContext context, CancellationToken token) where T : class
+
+    // Gabriel's own planning records can outgrow one operating-state row. Each value is saved as an immutable,
+    // content-addressed paged snapshot; the row at the original key holds only a pointer to the current one.
+    private sealed record PlanningStatePointer(string SnapshotKey, string Digest);
+    private const string PointerSchema = "video-game.planning-state-pointer.v1";
+
+    private static async Task<T?> ReadPlanningValueAsync<T>(AgentOperatingStateResponse? row, AgentRuntimeContext context,
+        CancellationToken token) where T : class
     {
         if (row == null) return null;
         if (row.SchemaId != PointerSchema) return row.Payload.Deserialize<T>(ProgressiveJson);
-        var pin = row.Payload.Deserialize<PlanningStatePointer>(ProgressiveJson)!.Document;
-        return ReadReviewBody<T>(await context.Platform.Artifacts.GetAsync(pin.DocumentId, token), pin, cycle, type);
+        var pointer = row.Payload.Deserialize<PlanningStatePointer>(ProgressiveJson)!;
+        // Paged snapshots verify their own content digest while they are read back.
+        return await ReadSnapshotAsync<T>(pointer.SnapshotKey, context, token)
+            ?? throw new InvalidOperationException("The saved planning record is missing its snapshot.");
     }
 
-    private static async Task UpdatePlanningValueAsync<T>(string key, string title, string type, GameProductionPlanningCycleV1 cycle,
-        Func<T?, T> merge, AgentRuntimeContext context, CancellationToken token) where T : class
+    private static async Task UpdatePlanningValueAsync<T>(string key, string schema, Func<T?, T> merge,
+        AgentRuntimeContext context, CancellationToken token) where T : class
     {
         for (var attempt = 0; ; attempt++)
         {
             var prior = await context.Platform.ReadOperatingStateAsync(new AgentOperatingStateReadRequest(key), token);
-            var previous = await ReadPlanningValueAsync<T>(prior, type, cycle, context, token);
+            var previous = await ReadPlanningValueAsync<T>(prior, context, token);
             var next = merge(previous);
-            if (prior?.SchemaId == PointerSchema && JsonSerializer.Serialize(previous) == JsonSerializer.Serialize(next)) return;
-            var pin = await SaveReviewDocumentAsync(cycle, title, type, next, context, token);
-            var mutation = AgentOperatingStateKey.Create("review-pointer", new { key, prior = prior?.Revision, pin });
+            var digest = PlanningStateDigest(next);
+            if (prior?.SchemaId == PointerSchema && prior.Payload.Deserialize<PlanningStatePointer>(ProgressiveJson)!.Digest == digest) return;
+            var snapshotKey = "producer-planning-state:" + ProducerPolicyFingerprint.Digest(key) + ":" + digest;
+            await WriteSnapshotAsync(snapshotKey, schema, next, context, token);
+            var mutation = AgentOperatingStateKey.Create("planning-state-pointer", new { key, prior = prior?.Revision, digest });
             try
             {
                 await context.Platform.WriteOperatingStateAsync(new AgentOperatingStateWriteRequest(key, PointerSchema, 1, "Active",
-                    new Dictionary<string,string>(), [], mutation, [], Guid.Empty, JsonSerializer.SerializeToElement(new PlanningStatePointer(pin), ProgressiveJson),
+                    new Dictionary<string,string>(), [], mutation, [], Guid.Empty,
+                    JsonSerializer.SerializeToElement(new PlanningStatePointer(snapshotKey, digest), ProgressiveJson),
                     prior?.Revision, mutation), token);
                 return;
             }
             catch (PlatformCapabilityException ex) when (ex.Code == PlatformCapabilityErrorCode.Conflict && attempt < 3) { }
         }
     }
+
+    private static string PlanningStateDigest<T>(T value) =>
+        Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(value, AcceptanceJson)));
 }
