@@ -89,10 +89,12 @@ public sealed partial class SpecialistAgent
         ValidateProgressiveProposal(proposal, roadmap with { Phase = "Outline", DetailedStoryKeys = [] },
             proposal, roadmap with { Phase = "Outline", DetailedStoryKeys = [] }, [], null);
         var epics = proposal.DeliveryItems.Where(e => e.WorkItemTypeKey == VideoGameWorkItemTypeKeys.Milestone).ToArray();
-        var registry = await context.Platform.ReadOperatingStateAsync<ObligationRegistry>(ObligationRegistryKey(cycle.WorkstreamId), token);
-        var existing = registry?.Payload.Entries ?? [];
-        var previous = await context.Platform.ReadOperatingStateAsync<OwnershipReview>(OwnershipKey(cycle, roadmap), token);
-        var retained = previous?.Payload.Commitments.SelectMany(c => c.Owners).Where(o => o.Evidence is not null).Select(o => o.Evidence!) ?? [];
+        var registry = await ReadPlanningValueAsync<ObligationRegistry>(
+            await context.Platform.ReadOperatingStateAsync(new AgentOperatingStateReadRequest(ObligationRegistryKey(cycle.WorkstreamId)), token),
+            "video-game.planning-obligations.v1", cycle, context, token);
+        var existing = registry?.Entries ?? [];
+        var previous = await ReadOwnershipProjectionAsync(cycle, roadmap, context, token);
+        var retained = previous?.Commitments.SelectMany(c => c.Owners).Where(o => o.Evidence is not null).Select(o => o.Evidence!) ?? [];
         var catalog = OwnershipCatalog(epics, proposal.TechnicalConstraints, directions).Concat(retained).Concat(contributions ?? []).DistinctBy(e => e.Key).ToArray();
         var sourceIndexes = sources.Select((s, index) => (s.Key, index)).ToDictionary(x => x.Key, x => x.index);
         var proposed = roadmap.ScopeCoverage.Where(c => c.Statement != null).Select((c, index) => new {
@@ -104,10 +106,18 @@ public sealed partial class SpecialistAgent
         // once reported a missing engineer as a gap while that hire was completing, which held the whole roadmap.
         var key = AgentOperatingStateKey.Create("producer-roadmap-review.v6", new { projection = OwnershipKey(cycle, roadmap), catalog,
             retainedIdentities = existing.Select(e => new { e.Key, e.IsCurrent }) });
-        var reviewed = await PitchProtocol.CachedAsync(key, context, async () => {
+        // Old releases cached the fully expanded review under this key. New judgments checkpoint only the model's indexes.
+        var legacy = await context.Platform.ReadOperatingStateAsync<OwnershipReview>(key, token);
+        var draftKey = AgentOperatingStateKey.Create("producer-ownership-indexes:v1", new { key });
+        var reviewed = legacy?.Payload;
+        if (reviewed is null)
+        {
+            var draft = await ReadSnapshotAsync<OwnershipDraft>(draftKey, context, token);
+            if (draft is null)
+            {
             using var client = context.CreateChatClient(new AgentLlmSelection(Settings.GetGuid("llmProviderId") ??
                 throw new InvalidOperationException("Configure the Producer planning provider."), Settings.GetString("llmModel"), new(InvocationKind: "producer-roadmap-ownership")));
-            var draft = await AgentModelJson.ReadAsync(client, [new(ChatRole.System, """
+            draft = await AgentModelJson.ReadAsync(client, [new(ChatRole.System, """
                 Compare approved sources with the supplied ownership evidence. Identify distinct approved outcomes and binding constraints.
                 Consolidate duplicates; skip incidental prose. Preserve quantities, restrictions and evidence requirements.
                 An obligation may be meaningfully owned by an Epic outcome, an acceptance criterion, a technical constraint,
@@ -142,26 +152,31 @@ public sealed partial class SpecialistAgent
                 capacity or readiness, return it as a commitment owned by the Epic whose work it serves.
                 """), new(ChatRole.User, JsonSerializer.Serialize(new { sources = sources.Select((s, index) => new { index, s.ApprovedText }),
                     existingObligations = existing.Select((e,index) => new { index,e.Statement,e.Sources,e.IsCurrent }),
-                    approvedBasisChanged = registry?.Payload.ApprovedDigest != cycle.ApprovedPackageDigest,
+                    approvedBasisChanged = registry?.ApprovedDigest != cycle.ApprovedPackageDigest,
                     proposed, epics = epics.Select((e,index) => new { index,e.ProposalKey,e.Title }),
                     evidence = catalog.Select((e,index) => new { index,e.Kind,e.Text,e.ScopeKeys }) }))],
                 new AgentModelJsonRequest<OwnershipDraft>("approved scope ownership") { CorrectionLimit = 1, Options = ResponseOptions(),
-                    Normalize = value => { BindOwnership(value, sources, epics, proposed.Length, catalog, existing, cycle.WorkstreamId.ToString("N"), registry?.Payload.ApprovedDigest != cycle.ApprovedPackageDigest); return value; } }, token);
-            return BindOwnership(draft, sources, epics, proposed.Length, catalog, existing, cycle.WorkstreamId.ToString("N"), registry?.Payload.ApprovedDigest != cycle.ApprovedPackageDigest);
-        }, token);
-        await DurableAgentState.UpdateAsync<ObligationRegistry>(context.Platform, ObligationRegistryKey(cycle.WorkstreamId), "planning.obligations.v1", 1,
+                    Normalize = value => { BindOwnership(value, sources, epics, proposed.Length, catalog, existing, cycle.WorkstreamId.ToString("N"), registry?.ApprovedDigest != cycle.ApprovedPackageDigest); return value; } }, token);
+            await WriteSnapshotAsync(draftKey, "video-game.ownership-indexes.v1", draft, context, token);
+            }
+            reviewed = BindOwnership(draft, sources, epics, proposed.Length, catalog, existing, cycle.WorkstreamId.ToString("N"), registry?.ApprovedDigest != cycle.ApprovedPackageDigest);
+        }
+        await UpdatePlanningValueAsync<ObligationRegistry>(ObligationRegistryKey(cycle.WorkstreamId), "Approved planning obligations", "video-game.planning-obligations.v1", cycle,
             latest => {
-                if (latest is not null && JsonSerializer.Serialize(latest) != JsonSerializer.Serialize(registry?.Payload) &&
+                if (latest is not null && JsonSerializer.Serialize(latest) != JsonSerializer.Serialize(registry) &&
                     !reviewed.Obligations.All(r => latest.Entries.Any(e => e.Key == r.Key && e.Statement == r.Statement)))
                     throw new InvalidOperationException("The obligation catalog changed during review. Reassess against its retained identities before applying this judgment.");
                 return new(cycle.ApprovedPackageDigest, (latest?.Entries ?? []).Select(e => reviewed.Obligations.FirstOrDefault(r => r.Key == e.Key) ?? e with { IsCurrent = false })
-                .Concat(reviewed.Obligations.Where(r => !(latest?.Entries.Any(e => e.Key == r.Key) ?? false))).ToArray()); }, token);
-        // Preserve the current projection for sprint review/reconnect discovery, without treating a cached judgment as authority.
-        var state = new RevisionSafeProjectState(context.Platform);
-        await state.MergeAsync<OwnershipReview>(OwnershipKey(cycle, roadmap), "game.scope-ownership.v2", 2, _ => reviewed,
-            new Dictionary<string,string>(), AgentOperatingStateKey.Create("ownership-projection", new { key, reviewed }), token);
+                .Concat(reviewed.Obligations.Where(r => !(latest?.Entries.Any(e => e.Key == r.Key) ?? false))).ToArray()); }, context, token);
+        await UpdatePlanningValueAsync<OwnershipReview>(OwnershipKey(cycle, roadmap), "Roadmap ownership review", "video-game.roadmap-ownership.v1",
+            cycle, _ => reviewed, context, token);
         return reviewed;
     }
+
+    private static async Task<OwnershipReview?> ReadOwnershipProjectionAsync(GameProductionPlanningCycleV1 cycle, ProgressiveEvidence roadmap,
+        AgentRuntimeContext context, CancellationToken token) => await ReadPlanningValueAsync<OwnershipReview>(
+            await context.Platform.ReadOperatingStateAsync(new AgentOperatingStateReadRequest(OwnershipKey(cycle, roadmap)), token),
+            "video-game.roadmap-ownership.v1", cycle, context, token);
 
     internal static OwnershipReview BindOwnership(OwnershipDraft draft, IReadOnlyList<GameOutcomeSource> sources,
         IReadOnlyList<GameProposedWorkItemV1> epics, int proposedCount = 0, IReadOnlyList<PlanningOwnershipEvidence>? suppliedCatalog = null,

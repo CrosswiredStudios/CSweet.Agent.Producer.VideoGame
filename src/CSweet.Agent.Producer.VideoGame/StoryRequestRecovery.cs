@@ -212,6 +212,7 @@ public sealed partial class SpecialistAgent
             var scope = previous.Scope with { DraftBasis = basis, AcceptedBases = acceptedBases, PreviousDraft = unusable.Attempt.Session.Id,
                 TicketCorrections = null, RetiredTickets = null, PreviousDigest = null };
             var payload = JsonNode.Parse(request.Payload.GetRawText())!.AsObject();
+            payload.Remove("documentReferences"); // Superseded review pointed at the rejected draft.
             payload["rejectedDraftDigest"] = unusable.Digest;
             payload["progressivePlanning"] = JsonSerializer.SerializeToNode(scope, ProgressiveJson);
             request = request with { Payload = JsonSerializer.SerializeToElement(payload) };

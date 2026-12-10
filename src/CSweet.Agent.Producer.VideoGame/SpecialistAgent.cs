@@ -725,6 +725,18 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase
                 if (existing.BlockReason.StartsWith("Repeated issue:", StringComparison.Ordinal)) return existing;
                 resourceDependencyChanged |= await AuthorizeContinuationRecoveryAsync(existing, "returned-story:" + reviewedDraft.ToString("N"), context, cancellationToken);
             }
+            if (existing.Status == PersonalTodoStatuses.Blocked && correlationId.StartsWith(PlanningCommitmentPrefix, StringComparison.Ordinal) &&
+                existing.BlockReason?.StartsWith("Stopped after ", StringComparison.Ordinal) == true &&
+                existing.BlockReason.EndsWith("Invalid operating-state request: Operating-state payload must be an object within 128000 serialized characters.", StringComparison.Ordinal) &&
+                workContext.WorkstreamId.HasValue && workContext.TeamId.HasValue &&
+                existing.WorkContext?.WorkstreamId == workContext.WorkstreamId && existing.WorkContext.TeamId == workContext.TeamId &&
+                existing.WorkContext.SourceFingerprint == workContext.SourceFingerprint &&
+                (existing.WorkContext.BoardId is null || workContext.BoardId is null || existing.WorkContext.BoardId == workContext.BoardId))
+            {
+                // This specific exhausted operation has a new storage path. Keep every other stop and its retry budget intact.
+                if (!await AuthorizeContinuationRecoveryAsync(existing, "document-review-v1", context, cancellationToken)) return existing;
+                resourceDependencyChanged = true;
+            }
             var dependencyChanged = (resourceDependencyChanged || dependencyChangedAt > existing.UpdatedAt) && existing.WorkContext?.WorkstreamId == workContext.WorkstreamId &&
                 existing.WorkContext?.TeamId == workContext.TeamId && existing.WorkContext?.SourceFingerprint == workContext.SourceFingerprint;
             if (existing.Status == PersonalTodoStatuses.Blocked && correlationId.StartsWith(PlanningCommitmentPrefix, StringComparison.Ordinal) &&
