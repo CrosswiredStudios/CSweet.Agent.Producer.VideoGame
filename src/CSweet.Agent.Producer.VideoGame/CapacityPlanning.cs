@@ -82,9 +82,10 @@ public sealed partial class SpecialistAgent
         var document = await context.Platform.Artifacts.GetAsync(handoff.ArtifactId, ct);
         return document.Revisions.Single(r => r.Id == handoff.AcceptedRevisionId && r.ContentSha256 == handoff.RevisionDigest && r.Status == "Accepted").Content;
     }
-    internal static JsonElement CapacityEstimatePayload(GameRoleEstimateCapacityRequestV1 request, DecisionRecord? direction)
+    internal static JsonElement CapacityEstimatePayload(GameRoleEstimateCapacityRequestV1 request, DecisionRecord? direction, string? effortBasis = null)
     {
         var payload = JsonSerializer.SerializeToNode(request)!;
+        if (effortBasis is not null) payload["effortBasis"] = effortBasis;
         if (direction is not null) payload["capacityDirection"] = JsonSerializer.SerializeToNode(direction);
         return JsonSerializer.SerializeToElement(payload);
     }
