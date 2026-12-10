@@ -1302,14 +1302,22 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase
             var teammate = roster.Members.SingleOrDefault(x => x.AgentInstallationId == installationId);
             if (teammate is null)
                 return PersonalTodoResult.WaitingUntil(DateTimeOffset.UtcNow.Add(CoordinationReviewDelay), $"The selected {role} installation is no longer on the current roster.");
+            var effortBasis = ProducerPolicyFingerprint.Digest(JsonSerializer.Serialize(new {
+                boardId, role, installationId, sequence, teamId,
+                items = group.OrderBy(x => x.Id).Select(x => {
+                    var author = PrimaryExecutionAssignment(x)!;
+                    return new { x.Id, x.Description, author.OrganizationUserId, author.Requirements,
+                        author.SelectionEvidence!.ProfileDefinitionDigest, author.SelectionEvidence.MatchedSpecializationKeys };
+                })
+            }));
             var requestFingerprint = ProducerPolicyFingerprint.Digest(JsonSerializer.Serialize(new { boardId, role, installationId,
-                sequence, planningRevision, planningDigest, contract = WorkPlanningJudgments.AssessmentContract,
+                sequence, planningRevision, planningDigest, effortBasis, contract = WorkPlanningJudgments.AssessmentContract,
                 direction = capacityDirection is null ? null : new { capacityDirection.Id, capacityDirection.Revision, capacityDirection.Status },
                 items = group.OrderBy(x => x.Id).Select(x => new { x.Id, x.PlanningRevision }) }));
             var estimationCandidates = group.Select(ToSprintCandidate).OrderBy(x => x.WorkItemId).ToList();
             var estimateRequest = new GameRoleEstimateCapacityRequestV1(boardId, role,
                 planningRevision, planningDigest, estimationCandidates, requestFingerprint);
-            var requestPayload = CapacityEstimatePayload(estimateRequest, capacityDirection);
+            var requestPayload = CapacityEstimatePayload(estimateRequest, capacityDirection, effortBasis);
             if(installationId?.ToString()==context.InstallationId)
             {
                 var payload=requestPayload;

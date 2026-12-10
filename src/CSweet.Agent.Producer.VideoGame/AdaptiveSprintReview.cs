@@ -398,11 +398,14 @@ public sealed partial class SpecialistAgent
                         return value;
                     }
                     value = ValidateReview(value, choices.Count, roles, evidence, draft is null ? null : Array.IndexOf(candidateKeys, draft.Story.ProposalKey));
-                    if (value.Actions.Where(action => action.Kind is "clarify-scope" or "ask-implementer" or "refine")
-                        .SelectMany(action => action.EvidenceIndexes).Any(index => evidence[index] is { BoardEntry: not null, Ticket: null }))
-                        throw new AgentModelJsonException(canRequestComparisons
-                            ? "Read full scope for the board ticket cited in this question or refinement. First return compareTicketIndexes for the needed BoardEntry records."
-                            : "Cite the detailed Ticket for a ticket question or scope refinement. Other board entries are index hints only.");
+                    var unread = value.Actions.Where(action => action.Kind is "clarify-scope" or "ask-implementer" or "refine")
+                        .SelectMany(action => action.EvidenceIndexes).Distinct()
+                        .Where(index => evidence[index] is { BoardEntry: not null, Ticket: null }).ToArray();
+                    if (unread.Length > 0)
+                    {
+                        if (canRequestComparisons) return value with { CompareTicketIndexes = unread };
+                        throw new AgentModelJsonException("Cite the detailed Ticket for a ticket question or scope refinement. Other board entries are index hints only.");
+                    }
                     if (kickoff && value.NextCandidate is > 0 && !value.Actions.Any(a => a.Kind == "resequence" &&
                         a.EvidenceIndexes.Count > 0))
                         throw new AgentModelJsonException("Keep the first eligible delivery objective primary, or explicitly resequence with evidence for deferring it. Request missing staffing and plan the spike while build capacity is pending.");
