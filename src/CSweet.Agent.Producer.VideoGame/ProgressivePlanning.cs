@@ -77,7 +77,14 @@ public sealed partial class SpecialistAgent
         var artifact = PlanningArtifact(cycle, members);
         var payload = JsonNode.Parse(artifact.Payload.GetRawText())!.AsObject();
         payload["progressivePlanning"] = JsonSerializer.SerializeToNode(request, ProgressiveJson);
-        if (review is not null) payload["documentReferences"] = JsonSerializer.SerializeToNode(new[] { review }, ProgressiveJson);
+        if (review is not null)
+        {
+            // The approved sources stay referenced; the review is added so the platform shares it with Victor too.
+            // Victor finds the review through its own field, never by guessing which reference it is.
+            if (payload["documentReferences"] is not JsonArray references) payload["documentReferences"] = references = [];
+            references.Add(JsonSerializer.SerializeToNode(review, ProgressiveJson));
+            payload[StoryReviewField] = JsonSerializer.SerializeToNode(review, ProgressiveJson);
+        }
         if (request.Phase == "Story") payload["refinementContract"] = OwnershipContractRevision;
         if (request.Phase == "Story" && boardTitle is not null)
             payload["boardIncrement"] = JsonSerializer.SerializeToNode(new { key = request.StoryKey, title = boardTitle }, ProgressiveJson);

@@ -427,7 +427,10 @@ public sealed partial class ProgressivePlanningTests
         Assert.Equal(2, f.Starts.Count);
         // The review travels as one pinned handoff document rather than in the message text.
         Assert.Contains("using the attached planning review", f.Starts.Last().InitialMessage);
-        var pin = Assert.Single(f.Starts.Last().Artifact!.Payload.GetProperty("documentReferences").EnumerateArray());
+        var payload = f.Starts.Last().Artifact!.Payload;
+        var pin = payload.GetProperty("storyReview");
+        // The review is also listed with any approved sources so the platform shares it with Victor.
+        Assert.Contains(payload.GetProperty("documentReferences").EnumerateArray(), r => r.GetProperty("documentId").GetGuid() == pin.GetProperty("documentId").GetGuid());
         var review = Assert.Single(f.ReviewDocuments.Values, d => d.Id == pin.GetProperty("documentId").GetGuid());
         Assert.Equal("video-game.story-review.handoff.v1", review.DocumentType);
         Assert.Equal(review.Revisions[0].Id, pin.GetProperty("revisionId").GetGuid());

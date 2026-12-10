@@ -12,6 +12,17 @@ public sealed partial class SpecialistAgent
     // handoff references out of the approval queue because they carry context rather than a deliverable.
     private const string ReviewType = "video-game.story-review.handoff.v1";
     private const string StructuredDataFence = "\n\n```json\n";
+    internal const string StoryReviewField = "storyReview";
+
+    private static void RemoveStoryReview(System.Text.Json.Nodes.JsonObject payload)
+    {
+        if (payload[StoryReviewField] is not { } review) return;
+        var documentId = review["documentId"]?.GetValue<Guid>();
+        payload.Remove(StoryReviewField);
+        if (payload["documentReferences"] is System.Text.Json.Nodes.JsonArray references)
+            foreach (var stale in references.Where(r => r?["documentId"]?.GetValue<Guid>() == documentId).ToArray())
+                references.Remove(stale);
+    }
 
     private sealed record StoryReviewDocument(string PlanningFingerprint, Guid BoardId, string StoryKey, string OutlineDigest,
         Guid? PreviousDraft, string? PreviousDigest, string Guidance, IReadOnlyDictionary<string,string>? Corrections);
