@@ -645,8 +645,8 @@ public sealed partial class SpecialistAgent
                 plan.Cycle.ApprovedPackageId != handoff.PlanningPackageId) return;
             var board = await context.Platform.Work.ReadBoardAsync(state.BoardId, token);
             var deliveries = await context.Platform.Work.ReadDeliveryPlansAsync(new(state.WorkstreamId), token);
-            var ownership = await context.Platform.ReadOperatingStateAsync<OwnershipReview>(OwnershipKey(plan.Cycle, roadmap), token);
-            if (ownership?.Payload is not { } reviewed) return; // Normal planning records the reviewed owners first.
+            var ownership = await ReadOwnershipProjectionAsync(plan.Cycle, roadmap, context, token);
+            if (ownership is not { } reviewed) return; // Normal planning records the reviewed owners first.
             await ReviewAdaptivePlanAsync(plan.Cycle, roster, progress, OwnershipCandidates(SuccessorCandidates(plan.DeliveryItems,
                 roadmap.DetailedStoryKeys.ToHashSet()), plan.DeliveryItems, reviewed), board, deliveries, sprints, roadmap, handoff, context, token, reviewed, outlineConstraints: plan.TechnicalConstraints);
             return;

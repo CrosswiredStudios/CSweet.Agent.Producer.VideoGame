@@ -111,6 +111,55 @@ public sealed partial class ProgressivePlanningTests
     }
 
     [Fact]
+    public async Task An_exhausted_oversized_planning_save_is_released_once_and_other_stops_keep_their_budget()
+    {
+        // Neon Breaker, 2026-12-09: Gabriel's roadmap ownership review was too large for one operating-state
+        // record. The backlog task used all twelve retries on the identical write and stopped, so Sprint 2 was
+        // never planned. The review now has a paged storage path; that one stop is released once after the update.
+        const string tooLarge = "Stopped after 12 automatic retries without success. Last failure: Invalid operating-state request: " +
+            "Operating-state payload must be an object within 128000 serialized characters.";
+        var states = new Dictionary<string, AgentOperatingStateResponse>();
+        var source = new PersonalTodoWorkContext(WorkstreamId: Guid.NewGuid(), BoardId: Guid.NewGuid(), TeamId: Guid.NewGuid(), SourceFingerprint: "approved");
+        var item = JsonSerializer.Deserialize<PersonalTodoItem>("{}")! with { Id = Guid.NewGuid(), Revision = 41,
+            CorrelationId = "producer-planning:neon-breaker", WorkContext = source, Status = PersonalTodoStatuses.Blocked,
+            BlockReason = "Stopped after 12 automatic retries without success. Last failure: The model endpoint timed out.",
+            UpdatedAt = DateTimeOffset.UtcNow.AddHours(-1) };
+        var requeues = 0;
+        var runtime = new AgentTestRuntime()
+            .RegisterCapability<AgentOperatingStateReadRequest, AgentOperatingStateReadResponse>(PlatformCapabilities.AgentOperatingStateRead,
+                (r, _) => Task.FromResult(new AgentOperatingStateReadResponse(states.GetValueOrDefault(r.StateKey))))
+            .RegisterCapability<AgentOperatingStateWriteRequest, AgentOperatingStateResponse>(PlatformCapabilities.AgentOperatingStateWrite,
+                (r, _) => Task.FromResult(states[r.StateKey] = new(Guid.NewGuid(), r.StateKey, r.SchemaId, r.SchemaVersion, "Active", r.SourceRevisions,
+                    [], "", [], Guid.NewGuid(), r.Payload, 1, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow)))
+            .RegisterCapability<object, PersonalTodoDirectory>(PersonalTodoCapabilities.Read, (_, _) => Task.FromResult(new PersonalTodoDirectory(
+                [new(Guid.NewGuid(), Guid.NewGuid(), "Producer", null, null, 1, [item])])))
+            .RegisterCapability<RequeuePersonalTodoItemRequest, PersonalTodoItem>(PersonalTodoCapabilities.Requeue, (_, _) => {
+                requeues++; item = item with { Status = PersonalTodoStatuses.Ready, Revision = item.Revision + 1, UpdatedAt = DateTimeOffset.UtcNow.AddSeconds(1) };
+                return Task.FromResult(item); });
+        var context = runtime.CreateContext();
+        Task Ensure(PersonalTodoWorkContext? work = null) => SpecialistAgent.EnsureCommitmentAsync(item.CorrelationId!, "Plan", "Plan", "High",
+            work ?? source, context, default, dependencyChangedAt: item.UpdatedAt.AddMinutes(-5));
+
+        // A different exhausted failure keeps its stop.
+        await Ensure(); await Ensure();
+        Assert.Equal(0, requeues);
+
+        // Another project's wake never releases this task.
+        item = item with { BlockReason = tooLarge };
+        await Ensure(source with { WorkstreamId = Guid.NewGuid() });
+        Assert.Equal(0, requeues);
+
+        // The update event and a duplicate delivery release it exactly once.
+        await Ensure(); await Ensure();
+        Assert.Equal(1, requeues);
+
+        // If the same failure happened again on the new path it is not released a second time.
+        item = item with { Status = PersonalTodoStatuses.Blocked, BlockReason = tooLarge, UpdatedAt = DateTimeOffset.UtcNow.AddMinutes(-30) };
+        await Ensure(); await Ensure();
+        Assert.Equal(1, requeues);
+    }
+
+    [Fact]
     public async Task RewordedFindingsShareOneCommissionAndAdviceNeedsAnOwnedResolutionBeforeRelease()
     {
         var f = new Fixture(adaptive: true, independent: true); var producer = Guid.NewGuid();

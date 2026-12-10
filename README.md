@@ -1,6 +1,6 @@
-# Producer 6.24.16
+# Producer 6.24.17
 
-Gabriel loads the full board tickets cited in a preliminary scope judgment and requests a new judgment against that evidence. He includes the assigned author and scope basis when requesting estimates so revision updates can retain owner sizing. [Release notes](releases/6.24.16.md)
+Gabriel saves planning records of any size in pages and shares Story reviews with Victor as pinned handoff documents. [Release notes](releases/6.24.17.md)
 
 Gabriel keeps a reopened secondary refinement available while reassessing kickoff staffing and the first eligible Epic. [Release notes](releases/6.24.3.md)
 

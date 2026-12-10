@@ -425,7 +425,13 @@ public sealed partial class ProgressivePlanningTests
         Assert.Null(replacement.Session);
         Assert.All(f.Items, item => Assert.Equal("Epic", item.Kind));
         Assert.Equal(2, f.Starts.Count);
-        Assert.Contains("Give the Phaser pin to one engineer", f.Starts.Last().InitialMessage);
+        // The review travels as one pinned handoff document rather than in the message text.
+        Assert.Contains("using the attached planning review", f.Starts.Last().InitialMessage);
+        var pin = Assert.Single(f.Starts.Last().Artifact!.Payload.GetProperty("documentReferences").EnumerateArray());
+        var review = Assert.Single(f.ReviewDocuments.Values, d => d.Id == pin.GetProperty("documentId").GetGuid());
+        Assert.Equal("video-game.story-review.handoff.v1", review.DocumentType);
+        Assert.Equal(review.Revisions[0].Id, pin.GetProperty("revisionId").GetGuid());
+        Assert.Contains("Give the Phaser pin to one engineer", review.Revisions[0].Content);
         Assert.NotEqual(original.AcceptedBases[story], replacement.Progress.AcceptedBases[story]);
         Assert.Equal(kickoff.Progress.PendingStoryKey, replacement.Progress.PendingStoryKey);
         Assert.NotEqual(kickoff.Progress.RefinementSessionId, replacement.Progress.RefinementSessionId);
@@ -470,6 +476,8 @@ public sealed partial class ProgressivePlanningTests
         public GameTechnicalDeliveryProposalV1? Detail;
         public AgentCoordinationArtifact? DetailArtifact;
         public readonly List<WorkItem> Items = [];
+        // Story reviews Gabriel shares with Victor, keyed by idempotency key as the platform deduplicates them.
+        public readonly Dictionary<string, ArtifactDocument> ReviewDocuments = new(StringComparer.Ordinal);
         public readonly List<WorkDeliveryPlanResponse> Plans = [];
         public readonly List<StartBoardCoordinationRequest> Starts = [];
         private readonly Dictionary<Guid, AgentCoordinationSession> sessions = [];
@@ -496,6 +504,13 @@ public sealed partial class ProgressivePlanningTests
             var now = DateTimeOffset.UtcNow;
             Session = new(Guid.NewGuid(), Guid.NewGuid(), Guid.Empty, Guid.Empty, Guid.Empty, Person, Person, "Plan", "Plan", [], "Completed", 2, 2, null, true, "Complete", now, now, []) { BoardSource = new(Cycle.BoardId) };
             Runtime = new AgentTestRuntime()
+                .RegisterCapability<CreateArtifactDocument, ArtifactDocument>(PlatformCapabilities.ArtifactCreate, (r, _) => {
+                    if (ReviewDocuments.TryGetValue(r.IdempotencyKey, out var existing)) return Task.FromResult(existing);
+                    var revision = new ArtifactRevision(Guid.NewGuid(), 1, null, r.Content,
+                        Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(r.Content))), "Draft", DateTimeOffset.UtcNow, null, null);
+                    return Task.FromResult(ReviewDocuments[r.IdempotencyKey] = new ArtifactDocument(Guid.NewGuid(), r.Title, r.DocumentType, "Draft",
+                        revision.Id, null, null, null, null, [revision]) { WorkstreamId = r.WorkstreamId, TeamId = r.TeamId });
+                })
                 .RegisterCapability<WorkBoardReference, WorkBoardDetail>(WorkItemCapabilities.Read, (_, _) =>
                     Task.FromResult(new WorkBoardDetail(new(Cycle.BoardId, "GAME", "Game", false, false, 1, []), [], Items)))
                 .RegisterCapability<CreateWorkItemRequest, WorkItem>(WorkItemCapabilities.Create, (r, _) => {

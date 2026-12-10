@@ -72,11 +72,12 @@ public sealed partial class SpecialistAgent
     }
 
     internal static AgentCoordinationArtifactSubmission ProgressiveRequestArtifact(GameProductionPlanningCycleV1 cycle,
-        IReadOnlyList<ArtifactPackageMemberDigest> members, ProgressiveRequest request, string? boardTitle = null)
+        IReadOnlyList<ArtifactPackageMemberDigest> members, ProgressiveRequest request, string? boardTitle = null, CollaborationDocumentReference? review = null)
     {
         var artifact = PlanningArtifact(cycle, members);
         var payload = JsonNode.Parse(artifact.Payload.GetRawText())!.AsObject();
         payload["progressivePlanning"] = JsonSerializer.SerializeToNode(request, ProgressiveJson);
+        if (review is not null) payload["documentReferences"] = JsonSerializer.SerializeToNode(new[] { review }, ProgressiveJson);
         if (request.Phase == "Story") payload["refinementContract"] = OwnershipContractRevision;
         if (request.Phase == "Story" && boardTitle is not null)
             payload["boardIncrement"] = JsonSerializer.SerializeToNode(new { key = request.StoryKey, title = boardTitle }, ProgressiveJson);
@@ -430,13 +431,21 @@ public sealed partial class SpecialistAgent
                 var request = new ProgressiveRequest("Story", evidence.DirectionsDigest, evidence.ScopeKey, evidence.OutlineDigest, storyKey, progress.DetailedStoryKeys,
                     ReviewDirectionsDigest: progress.ReviewedDirectionsDigest != evidence.DirectionsDigest ? progress.ReviewedDirectionsDigest : null, Adaptive: evidence.Adaptive, DraftBasis: evidence.Adaptive ? draftBasis : null, AcceptedBases: bases,
                     PreviousDraft: previousDraft) { TicketCorrections = corrections, RetiredTickets = retired, PreviousDigest = corrections is null && retired is null ? null : previousDigest };
+                // Review findings travel as a pinned handoff document so their size never limits the request.
+                // A first request with nothing to review needs no document.
+                var pin = string.IsNullOrWhiteSpace(guidance) && corrections is null ? null : await SaveStoryReviewAsync(cycle,
+                    new StoryReviewDocument(cycle.PlanningFingerprint, boardId, storyKey, evidence.OutlineDigest, previousDraft,
+                        request.PreviousDigest, guidance, corrections), context, token);
+                // The compact keys also let the Producer validate a returned revision without copying its prose into operating state.
+                if (pin is not null) request = request with { TicketCorrections = corrections?.ToDictionary(pair => pair.Key, _ => "") };
                 return await context.Platform.Communication.StartBoardCoordinationAsync(new(
                     Guid.Parse(technicalDirector.EmployeeId), boardId, "Refine next increment: " + storyKey,
                     "Refine this increment against the approved Epic. State assumptions about pending prerequisites and how to verify them. This request grants no execution authority.",
                     ["The exact frozen scope outline is preserved.", "Only the requested Story is detailed.", "Every original criterion survives in execution/QA tasks."],
-                    "Refine Story " + storyKey + " within the existing approved scope. Other Stories stay planned; no new creative approval or completed work is inferred. " + guidance,
+                    "Refine Story " + storyKey + (pin is null ? " within the existing approved scope." : " using the attached planning review.") +
+                        " Other Stories stay planned; no new creative approval or completed work is inferred.",
                     BoundedMutationKey("progressive-story:" + OwnershipContractRevision + ":" + evidence.ScopeKey + ":" + evidence.OutlineDigest + ":" + storyKey + (evidence.Adaptive ? ":" + draftBasis + ":" + parentDigest : "") + RegenerationSuffix(progress.StoryRetries)),
-                    ProgressiveRequestArtifact(cycle, members, request, title)), token);
+                    ProgressiveRequestArtifact(cycle, members, request, title, pin)), token);
             }
             string BasisFor(string storyKey)
             {
