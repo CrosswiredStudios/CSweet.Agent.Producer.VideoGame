@@ -10,6 +10,57 @@ namespace CSweet.Agent.Producer.VideoGame.Tests;
 public sealed partial class ProgressivePlanningTests
 {
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Retained_62417_review_requires_the_original_Story_before_resending(bool wrongStory)
+    {
+        var f = new Fixture(adaptive: true);
+        var kickoff = await f.Review(null);
+        var failed = f.Refinement!;
+        var turn = failed.Turns.Single();
+        var payload = JsonNode.Parse(turn.Artifact!.Payload.GetRawText())!.AsObject();
+        var original = Assert.Single(f.ReviewDocuments.Values);
+        var structured = original.Revisions[0].Content.Split("\n\n```json\n").Last().Split("\n```")[0];
+        var body = JsonNode.Parse(structured)!.AsObject();
+        if (wrongStory) body["storyKey"] = "different.story";
+        var content = "# Story planning review\n\n```json\n" + body.ToJsonString() + "\n```";
+        var revision = original.Revisions[0] with { Id = Guid.NewGuid(), Content = content,
+            ContentSha256 = Convert.ToHexStringLower(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(content))) };
+        var legacy = original with { Id = Guid.NewGuid(), DocumentType = "video-game.story-review.v1", Revisions = [revision] };
+        f.Runtime.RegisterCapability<JsonElement, ArtifactDocument>(PlatformCapabilities.ArtifactRead, (r, _) =>
+        {
+            Assert.Equal(legacy.Id, r.GetProperty("artifactId").GetGuid());
+            return Task.FromResult(legacy);
+        });
+        payload.Remove("storyReview");
+        payload["documentReferences"] = JsonSerializer.SerializeToNode(new[] {
+            new CollaborationDocumentReference(legacy.Id, revision.Id, revision.ContentSha256) }, JsonSerializerOptions.Web);
+        const string reason = "The Producer needs to resend the Story review for this draft. The pinned planning review does not match its project, revision and digest.";
+        f.Refinement = failed with { Status = "Blocked", FinalSummary = reason,
+            Turns = [turn with { Artifact = turn.Artifact with { Payload = JsonSerializer.SerializeToElement(payload) } }] };
+        f.Runtime.RegisterCapability<ListAgentCoordinationRequest, AgentCoordinationSessions>(
+            CommunicationCapabilities.CoordinationList, (_, _) => Task.FromResult(new AgentCoordinationSessions([]) { Contributions = new([failed.Id], null) }));
+        var saved = kickoff.Progress with { PendingStoryKey = null, RefinementSessionId = null, StoryRetries = 6,
+            FailedStorySessionId = failed.Id, StoryRetryReason = reason };
+        var result = await f.Review(saved);
+        if (wrongStory)
+        {
+            Assert.Contains("different planning request", result.Blocker);
+            Assert.Single(f.Starts);
+            return;
+        }
+        Assert.Null(result.Blocker);
+        Assert.Equal(0, result.Progress.StoryRetries);
+        var replacement = f.Starts[1].Artifact!.Payload;
+        var pin = replacement.GetProperty("storyReview").Deserialize<CollaborationDocumentReference>(JsonSerializerOptions.Web)!;
+        Assert.Equal(original.Id, pin.DocumentId);
+        Assert.Equal(original.Revisions[0].ContentSha256, pin.ContentSha256);
+        Assert.Equal(payload["progressivePlanning"]!.ToJsonString(), replacement.GetProperty("progressivePlanning").GetRawText());
+        f.CompleteRefinement();
+        Assert.NotNull((await f.Review(result.Progress)).Session);
+    }
+
+    [Theory]
     [InlineData(true, false)]
     [InlineData(true, true)]
     [InlineData(false, false)]
@@ -425,7 +476,16 @@ public sealed partial class ProgressivePlanningTests
         Assert.Null(replacement.Session);
         Assert.All(f.Items, item => Assert.Equal("Epic", item.Kind));
         Assert.Equal(2, f.Starts.Count);
-        Assert.Contains("Give the Phaser pin to one engineer", f.Starts.Last().InitialMessage);
+        // The review travels as one pinned handoff document rather than in the message text.
+        Assert.Contains("using the attached planning review", f.Starts.Last().InitialMessage);
+        var payload = f.Starts.Last().Artifact!.Payload;
+        var pin = payload.GetProperty("storyReview");
+        // The review is also listed with any approved sources so the platform shares it with Victor.
+        Assert.Contains(payload.GetProperty("documentReferences").EnumerateArray(), r => r.GetProperty("documentId").GetGuid() == pin.GetProperty("documentId").GetGuid());
+        var review = Assert.Single(f.ReviewDocuments.Values, d => d.Id == pin.GetProperty("documentId").GetGuid());
+        Assert.Equal("video-game.story-review.handoff.v1", review.DocumentType);
+        Assert.Equal(review.Revisions[0].Id, pin.GetProperty("revisionId").GetGuid());
+        Assert.Contains("Give the Phaser pin to one engineer", review.Revisions[0].Content);
         Assert.NotEqual(original.AcceptedBases[story], replacement.Progress.AcceptedBases[story]);
         Assert.Equal(kickoff.Progress.PendingStoryKey, replacement.Progress.PendingStoryKey);
         Assert.NotEqual(kickoff.Progress.RefinementSessionId, replacement.Progress.RefinementSessionId);
@@ -470,6 +530,8 @@ public sealed partial class ProgressivePlanningTests
         public GameTechnicalDeliveryProposalV1? Detail;
         public AgentCoordinationArtifact? DetailArtifact;
         public readonly List<WorkItem> Items = [];
+        // Story reviews Gabriel shares with Victor, keyed by idempotency key as the platform deduplicates them.
+        public readonly Dictionary<string, ArtifactDocument> ReviewDocuments = new(StringComparer.Ordinal);
         public readonly List<WorkDeliveryPlanResponse> Plans = [];
         public readonly List<StartBoardCoordinationRequest> Starts = [];
         private readonly Dictionary<Guid, AgentCoordinationSession> sessions = [];
@@ -496,6 +558,13 @@ public sealed partial class ProgressivePlanningTests
             var now = DateTimeOffset.UtcNow;
             Session = new(Guid.NewGuid(), Guid.NewGuid(), Guid.Empty, Guid.Empty, Guid.Empty, Person, Person, "Plan", "Plan", [], "Completed", 2, 2, null, true, "Complete", now, now, []) { BoardSource = new(Cycle.BoardId) };
             Runtime = new AgentTestRuntime()
+                .RegisterCapability<CreateArtifactDocument, ArtifactDocument>(PlatformCapabilities.ArtifactCreate, (r, _) => {
+                    if (ReviewDocuments.TryGetValue(r.IdempotencyKey, out var existing)) return Task.FromResult(existing);
+                    var revision = new ArtifactRevision(Guid.NewGuid(), 1, null, r.Content,
+                        Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(r.Content))), "Draft", DateTimeOffset.UtcNow, null, null);
+                    return Task.FromResult(ReviewDocuments[r.IdempotencyKey] = new ArtifactDocument(Guid.NewGuid(), r.Title, r.DocumentType, "Draft",
+                        revision.Id, null, null, null, null, [revision]) { WorkstreamId = r.WorkstreamId, TeamId = r.TeamId });
+                })
                 .RegisterCapability<WorkBoardReference, WorkBoardDetail>(WorkItemCapabilities.Read, (_, _) =>
                     Task.FromResult(new WorkBoardDetail(new(Cycle.BoardId, "GAME", "Game", false, false, 1, []), [], Items)))
                 .RegisterCapability<CreateWorkItemRequest, WorkItem>(WorkItemCapabilities.Create, (r, _) => {

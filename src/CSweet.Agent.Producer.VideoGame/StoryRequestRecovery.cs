@@ -9,6 +9,9 @@ namespace CSweet.Agent.Producer.VideoGame;
 public sealed partial class SpecialistAgent
 {
     private sealed record StoryAttempt(AgentCoordinationSession Session, AgentCoordinationArtifact Request, ProgressiveRequest Scope);
+    private const string ReviewMismatch = "The Producer needs to resend the Story review for this draft. The pinned planning review does not match its project, revision and digest.";
+    private static bool IsLegacyReviewFailure(string? reason) => reason?.EndsWith(ReviewMismatch, StringComparison.Ordinal) == true;
+
     internal const string MissingStoryAttempts = "The board manager must reconcile the original Story request and its competing or missing source-bound attempts.";
     internal const string ExhaustedRefinement = "The Technical Director and board manager must resolve the repeated refinement failure: ";
 
@@ -29,7 +32,7 @@ public sealed partial class SpecialistAgent
                 return $"Decision {prior.Id:D} requires the original authority to reassess the recovered contribution.";
             var basis = new ContributionAdmission(cycle.BoardId, draft.Story.ProposalKey, draft.SessionId, draft.ArtifactDigest,
                 prior.Id, prior.Revision, manager, prior.Summary + " " + prior.Rationale,
-                draft.Tasks.Select(t => t.Title + " â€” " + string.Join(" / ", t.AcceptanceCriteria)).ToArray());
+                draft.Tasks.Select(t => t.Title + " — " + string.Join(" / ", t.AcceptanceCriteria)).ToArray());
             var key = AgentOperatingStateKey.Create("recovered-contribution:v1", new {
                 cycle.BoardId, basis.PriorDecisionId, basis.PriorRevision, basis.SessionId, basis.ArtifactDigest });
             var decision = await context.Platform.RequestDecisionAsync(new(cycle.WorkstreamId, prior.TypeKey,
@@ -48,7 +51,7 @@ public sealed partial class SpecialistAgent
         return null;
     }
 
-    private static async Task<ProgressiveAdvance> RecoverStoryRequestAsync(Guid boardId, GameProductionPlanningCycleV1 cycle,
+    private static async Task<ProgressiveAdvance> RecoverStoryRequestAsync(Guid boardId, GameProductionPlanningCycleV1 cycle, IReadOnlyList<ArtifactPackageMemberDigest> members,
         AgentCoordinationSession authority, ProgressiveEvidence evidence, GameTechnicalDeliveryProposalV1 outline,
         ProgressivePlanningProgress progress, string direction, OwnershipReview? ownership, AgentRuntimeContext context, CancellationToken token,
         bool findReturnedRetry = false)
@@ -165,6 +168,33 @@ public sealed partial class SpecialistAgent
             ownership is not null && OwnershipCandidates(SuccessorCandidates(outline.DeliveryItems, progress.DetailedStoryKeys.ToHashSet()),
                 outline.DeliveryItems, ownership).All(x => x.ProposalKey != story))
             return new(progress); // Reread changed direction and scoped holds through the ordinary planning review.
+        // 6.24.17 sent an immutable review of the former type as its only document.
+        // Convert that exact revision, including the original guidance and ticket corrections.
+        if (previous.Session.Status == "Blocked" && IsLegacyReviewFailure(CollaboratorDiagnostic(previous.Session)) &&
+            !previous.Request.Payload.TryGetProperty(StoryReviewField, out _) &&
+            previous.Request.Payload.TryGetProperty("documentReferences", out var references) &&
+            references.ValueKind == JsonValueKind.Array && references.GetArrayLength() == 1 &&
+            references[0].Deserialize<CollaborationDocumentReference>(ProgressiveJson) is { } legacyPin &&
+            !members.Any(m => m.ArtifactId == legacyPin.DocumentId))
+        {
+            var document = await context.Platform.Artifacts.GetAsync(legacyPin.DocumentId, token);
+            var body = ReadReviewBody<StoryReviewDocument>(document, legacyPin, cycle, "video-game.story-review.v1");
+            if (body.BoardId != boardId || body.StoryKey != story || body.OutlineDigest != evidence.OutlineDigest ||
+                body.PlanningFingerprint != cycle.PlanningFingerprint || body.PreviousDraft != previous.Scope.PreviousDraft ||
+                body.PreviousDigest != previous.Scope.PreviousDigest)
+                return new(progress, Blocker: "The retained Story review belongs to a different planning request.");
+            var pin = await SaveStoryReviewAsync(cycle, body, context, token);
+            var title = previous.Request.Payload.TryGetProperty("boardIncrement", out var increment)
+                && increment.TryGetProperty("title", out var name) ? name.GetString() : null;
+            var corrected = await context.Platform.Communication.StartBoardCoordinationAsync(new(authority.Target.OrganizationUserId,
+                boardId, previous.Session.Subject, previous.Session.Objective, previous.Session.SuccessCriteria,
+                "Refine the same Story using the attached planning review.",
+                $"story-review-handoff:{previous.Session.Id:N}:{pin.RevisionId:N}",
+                ProgressiveRequestArtifact(cycle, members, previous.Scope, title, pin)), token);
+            return new(progress with { RefinementSessionId = corrected.Id, PendingStoryKey = story,
+                FailedStorySessionId = null, StoryRetryReason = null, StoryRetries = 0 },
+                Waiting: "The Technical Director has the corrected Story review.");
+        }
         var replaceRejectedDraft = previous.Scope.Adaptive && rejected.HasValue;
         // Reassess an exhausted first choice under the installed planning rules. A
         // completed draft, an explicit ticket correction, or a later increment has
@@ -212,7 +242,9 @@ public sealed partial class SpecialistAgent
             var scope = previous.Scope with { DraftBasis = basis, AcceptedBases = acceptedBases, PreviousDraft = unusable.Attempt.Session.Id,
                 TicketCorrections = null, RetiredTickets = null, PreviousDigest = null };
             var payload = JsonNode.Parse(request.Payload.GetRawText())!.AsObject();
-            payload.Remove("documentReferences"); // Superseded review pointed at the rejected draft.
+            // Restore the approved source references even when an older Producer replaced them with a single review.
+            payload.Remove(StoryReviewField);
+            payload["documentReferences"] = JsonNode.Parse(PlanningArtifact(cycle, members).Payload.GetRawText())!["documentReferences"]?.DeepClone();
             payload["rejectedDraftDigest"] = unusable.Digest;
             payload["progressivePlanning"] = JsonSerializer.SerializeToNode(scope, ProgressiveJson);
             request = request with { Payload = JsonSerializer.SerializeToElement(payload) };

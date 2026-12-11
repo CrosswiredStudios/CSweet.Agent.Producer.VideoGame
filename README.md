@@ -1,6 +1,6 @@
-# Producer 6.24.17
+# Producer 6.24.18
 
-Gabriel checkpoints planning reviews and sends Victor a pinned revision with the Story handoff. [Release notes](releases/6.24.17.md)
+Gabriel checkpoints planning reviews and sends Victor a pinned revision with the Story handoff. [Release notes](releases/6.24.18.md)
 
 Gabriel keeps a reopened secondary refinement available while reassessing kickoff staffing and the first eligible Epic. [Release notes](releases/6.24.3.md)
 

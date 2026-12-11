@@ -73,6 +73,13 @@ public sealed partial class SpecialistAgent
                 item.CorrelationId == $"{PlanningCommitmentPrefix}{project:N}:{cycle.PlanningFingerprint}" &&
                 cycle.Progressive is { StoryRetries: > 5, FailedStorySessionId: not null })
             {
+                if (IsLegacyReviewFailure(cycle.Progressive.StoryRetryReason))
+                {
+                    var repair = $"story-review-handoff:{cycle.Progressive.FailedStorySessionId:N}";
+                    if (await AuthorizeContinuationRecoveryAsync(item, repair, context, token))
+                        await RequeueReviewAsync(item, $"{repair}:{item.Revision}");
+                    continue;
+                }
                 var changed = await PlanningContractChangedAtAsync(project, cycle.PlanningFingerprint, context, token);
                 if (changed > item.UpdatedAt)
                     await RequeueReviewAsync(item, $"refinement-upgrade:{item.Id:N}:{item.Revision}:{OwnershipContractRevision}");

@@ -8,11 +8,32 @@ namespace CSweet.Agent.Producer.VideoGame;
 
 public sealed partial class SpecialistAgent
 {
-    private const string ReviewType = "video-game.story-review.v1";
+    // A handoff reference is a readable record shared with Victor as an exact revision. The platform keeps
+    // handoff references out of the approval queue because they carry context rather than a deliverable.
+    private const string ReviewType = "video-game.story-review.handoff.v1";
+    private const string StructuredDataFence = "\n\n```json\n";
+    internal const string StoryReviewField = "storyReview";
+
     private sealed record StoryReviewDocument(string PlanningFingerprint, Guid BoardId, string StoryKey, string OutlineDigest,
         Guid? PreviousDraft, string? PreviousDigest, string Guidance, IReadOnlyDictionary<string,string>? Corrections);
-    private static string ReviewMarkdown<T>(string title, T body) =>
-        "# " + title + "\n\n```json\n" + JsonSerializer.Serialize(body, JsonSerializerOptions.Web) + "\n```";
+
+    internal static string StoryReviewMarkdown(string storyKey, string guidance, IReadOnlyDictionary<string,string>? corrections,
+        object structured)
+    {
+        var text = new StringBuilder();
+        text.Append("# Story planning review: ").Append(storyKey).Append("\n\n");
+        text.Append("Gabriel's review of the current draft for this Story. Victor applies it when refining the increment; ")
+            .Append("it grants no execution authority and changes no approved scope.\n\n");
+        text.Append("## Guidance\n\n").Append(string.IsNullOrWhiteSpace(guidance) ? "No additional guidance." : guidance.Trim()).Append("\n\n");
+        text.Append("## Ticket corrections\n\n");
+        if (corrections is not { Count: > 0 }) text.Append("No ticket-level corrections.\n");
+        else foreach (var (ticket, correction) in corrections.OrderBy(pair => pair.Key, StringComparer.Ordinal))
+            text.Append("- **").Append(ticket).Append("**: ").Append(correction.ReplaceLineEndings(" ").Trim()).Append('\n');
+        // The structured copy is always the final block so both agents can verify it against the revision digest.
+        text.Append("\n## Planning data").Append(StructuredDataFence)
+            .Append(JsonSerializer.Serialize(structured, JsonSerializerOptions.Web)).Append("\n```");
+        return text.ToString();
+    }
 
     private static T ReadReviewBody<T>(ArtifactDocument document, CollaborationDocumentReference pin, GameProductionPlanningCycleV1 cycle,
         string type)
@@ -22,13 +43,30 @@ public sealed partial class SpecialistAgent
             document.TeamId != cycle.TeamId || revision == null || revision.ContentSha256 != pin.ContentSha256 ||
             !string.Equals(Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(revision.Content))), pin.ContentSha256, StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("The pinned planning review does not match its project, revision and digest.");
-        const string fence = "\n\n```json\n";
-        var start = revision.Content.IndexOf(fence, StringComparison.Ordinal);
+        var start = revision.Content.LastIndexOf(StructuredDataFence, StringComparison.Ordinal);
         if (start < 0 || !revision.Content.EndsWith("\n```", StringComparison.Ordinal))
             throw new InvalidOperationException("The pinned review has no structured planning data.");
-        return JsonSerializer.Deserialize<T>(revision.Content.AsSpan(start + fence.Length, revision.Content.Length - 4 - start - fence.Length), JsonSerializerOptions.Web)
-            ?? throw new JsonException("Missing planning review data.");
+        var json = revision.Content.AsSpan(start + StructuredDataFence.Length, revision.Content.Length - 4 - start - StructuredDataFence.Length);
+        return JsonSerializer.Deserialize<T>(json, JsonSerializerOptions.Web) ?? throw new JsonException("Missing planning review data.");
     }
+
+    private static async Task<CollaborationDocumentReference> SaveStoryReviewAsync(GameProductionPlanningCycleV1 cycle,
+        StoryReviewDocument review, AgentRuntimeContext context, CancellationToken token)
+    {
+        var content = StoryReviewMarkdown(review.StoryKey, review.Guidance, review.Corrections, review);
+        // Identical content after a restart resolves to the same document instead of creating another one.
+        var key = AgentOperatingStateKey.Create("producer-review-doc:v2", new { cycle.WorkstreamId, cycle.TeamId, ReviewType, content });
+        var document = await context.Platform.Artifacts.CreateAsync(new("Story planning review: " + review.StoryKey, content, ReviewType, key)
+            { WorkstreamId = cycle.WorkstreamId, TeamId = cycle.TeamId }, token);
+        var first = document.Revisions.Single(r => r.Number == 1);
+        if (first.Content != content) throw new InvalidOperationException("The retained planning review has different content.");
+        var pin = new CollaborationDocumentReference(document.Id, first.Id, first.ContentSha256);
+        _ = ReadReviewBody<StoryReviewDocument>(document, pin, cycle, ReviewType);
+        return pin;
+    }
+
+    private static string ReviewMarkdown<T>(string title, T body) =>
+        "# " + title + "\n\n```json\n" + JsonSerializer.Serialize(body, JsonSerializerOptions.Web) + "\n```";
 
     private static async Task<CollaborationDocumentReference> SaveReviewDocumentAsync<T>(GameProductionPlanningCycleV1 cycle, string title,
         string type, T body, AgentRuntimeContext context, CancellationToken token)
