@@ -15,21 +15,31 @@ public sealed partial class SpecialistAgent
     internal const string MissingStoryAttempts = "The board manager must reconcile the original Story request and its competing or missing source-bound attempts.";
     internal const string ExhaustedRefinement = "The Technical Director and board manager must resolve the repeated refinement failure: ";
 
-    internal static async Task<string?> ReconcileRecoveryDirectionAsync(GameProductionPlanningCycleV1 cycle,
+    internal static async Task<ReviewEffects?> ReconcileRecoveryDirectionAsync(GameProductionPlanningCycleV1 cycle,
         ProducerAcceptedHandoff handoff, StoryReviewDraft draft,
         IReadOnlyList<DecisionRecord> decisions, AgentRuntimeContext context, CancellationToken token)
     {
+        // A decision wakes the task for a fresh read. It never authorizes publication on its own.
+        ReviewEffects Wait(string reason, DecisionRecord? pending = null) =>
+            new(null, false, true, reason, draft.ArtifactDigest)
+            {
+                Disposition = "wait",
+                Dependency = pending?.Status == DecisionStatuses.Pending &&
+                    Guid.TryParse(context.Identity?.EmployeeId, out var owner) && pending.RequestedByOrganizationUserId == owner
+                    ? new(WorkstreamEventNames.DecisionDecidedV1, pending.Id, pending.Status) : null
+            };
+
         var actions = await context.Platform.ReadOperatingStateAsync<ReviewProposals>("game-review-proposals:" + cycle.WorkstreamId.ToString("N"), token);
         foreach (var action in actions?.Payload.Actions ?? [])
         {
             if (action.Kind is not ("escalate" or "ceo-hold") || action.StoryKey != null && action.StoryKey != draft.Story.ProposalKey) continue;
             var prior = DecisionContinuations.Current(action.Id, cycle.WorkstreamId, decisions);
             if (prior is null || prior.Status != DecisionStatuses.Decided)
-                return "The recorded escalation still requires a disposition by its decision authority.";
+                return Wait("The original planning decision is still awaiting direction.", prior);
             if (!prior.Evidence.Any(e => e.ResourceId == handoff.ArtifactId && e.RevisionId == handoff.AcceptedRevisionId && e.Digest == handoff.RevisionDigest)) continue;
             if (prior.AuthorityRuleKey != "work-planning" || prior.DecidedByOrganizationUserId is not Guid manager ||
                 !Guid.TryParse(context.Identity?.ManagerEmployeeId, out var reportingManager) || reportingManager != manager)
-                return $"Decision {prior.Id:D} requires the original authority to reassess the recovered contribution.";
+                return Wait($"Decision {prior.Id:D} requires the original authority to reassess the recovered contribution.");
             var basis = new ContributionAdmission(cycle.BoardId, draft.Story.ProposalKey, draft.SessionId, draft.ArtifactDigest,
                 prior.Id, prior.Revision, manager, prior.Summary + " " + prior.Rationale,
                 draft.Tasks.Select(t => t.Title + " — " + string.Join(" / ", t.AcceptanceCriteria)).ToArray());
@@ -45,8 +55,13 @@ public sealed partial class SpecialistAgent
             if (decision is null || ContributionAdmission.Read(decision.TypeData) is not { } current ||
                 current.BoardId != cycle.BoardId || current.StoryKey != basis.StoryKey || current.SessionId != basis.SessionId ||
                 current.ArtifactDigest != basis.ArtifactDigest || current.PriorDecisionId != prior.Id ||
-                current.PriorRevision != prior.Revision || !basis.Allows(decision))
-                return $"The issuing authority must dispose of the recovered Story under decision {prior.Id:D}. {decision?.Rationale}";
+                current.PriorRevision != prior.Revision || current.PriorAuthorityId != manager ||
+                decision.AuthorityRuleKey != prior.AuthorityRuleKey)
+                return Wait("The recovered Story needs a current admission matching this draft and its original direction.");
+            if (decision.Status == DecisionStatuses.Pending)
+                return Wait($"Waiting for the manager to review the recovered Story '{draft.Story.Title}'.", decision);
+            if (!basis.Allows(decision))
+                return Wait($"The manager has not admitted the recovered Story '{draft.Story.Title}'. {decision.Rationale}".TrimEnd());
         }
         return null;
     }

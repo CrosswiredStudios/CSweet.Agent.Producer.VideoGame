@@ -136,7 +136,7 @@ public sealed partial class SpecialistAgent
         var decisions = await context.Platform.ReadDecisionsAsync(new(WorkstreamId: cycle.WorkstreamId), token);
         if (draft is not null && progress.StoryRetries > 0 &&
             await ReconcileRecoveryDirectionAsync(cycle, handoff, draft, decisions, context, token) is { } waiting)
-            return new(null, false, true, waiting, draft.ArtifactDigest) { Disposition = "wait" };
+            return waiting;
         var resourceContext = await PlanningResourceContext.ReadAsync(context.Platform, cycle.WorkstreamId, cycle.TeamId, token);
         roster = resourceContext.Roster ?? roster with { Members = [], RoleCoverage = [], TotalMemberCount = 0, HasMore = false };
         var roles = CoverageRoleCatalog(roster);

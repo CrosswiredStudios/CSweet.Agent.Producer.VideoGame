@@ -200,13 +200,31 @@ public sealed partial class ProgressivePlanningTests
             (r, _) => Task.FromResult<IReadOnlyList<DecisionRecord>>([requests.Values.Single(d => d.Id == r.DecisionId)]));
         await j.F.Review(null); j.F.CompleteRefinement();
         var draft = SpecialistAgent.StoryReviewDraft.FromProposal("prototype.story-1", j.F.Refinement!.Id, j.F.DetailArtifact!.Digest, j.F.Detail!);
-        Task<string?> Review() => SpecialistAgent.ReconcileRecoveryDirectionAsync(j.F.Cycle, j.Handoff, draft, [prior], context, default);
-        Assert.NotNull(await Review());
+        Task<SpecialistAgent.ReviewEffects?> Review() =>
+            SpecialistAgent.ReconcileRecoveryDirectionAsync(j.F.Cycle, j.Handoff, draft, [prior], context, default);
+        var waiting = Assert.IsType<SpecialistAgent.ReviewEffects>(await Review());
         var key = Assert.Single(requests.Keys);
-        requests[key] = requests[key] with { Status = "Decided", SelectedOptionId = ContributionAdmission.Hold,
+        var pending = requests[key];
+        Assert.Equal("wait", waiting.Disposition);
+        Assert.Equal(new PersonalTodoDependency(WorkstreamEventNames.DecisionDecidedV1, pending.Id, DecisionStatuses.Pending), waiting.Dependency);
+        Assert.NotEqual(prior.Id, pending.Id);
+        var admission = ContributionAdmission.Read(pending.TypeData)!;
+        requests[key] = pending with { TypeData = JsonSerializer.SerializeToElement(admission with { SessionId = Guid.NewGuid() }, JsonSerializerOptions.Web) };
+        Assert.Null(Assert.IsType<SpecialistAgent.ReviewEffects>(await Review()).Dependency);
+        requests[key] = pending with { RequestedByOrganizationUserId = Guid.NewGuid() };
+        Assert.Null(Assert.IsType<SpecialistAgent.ReviewEffects>(await Review()).Dependency);
+        requests[key] = pending with { Status = "Decided", SelectedOptionId = ContributionAdmission.Hold,
             Rationale = "Still held", DecidedByOrganizationUserId = manager };
-        Assert.NotNull(await Review());
+        var held = Assert.IsType<SpecialistAgent.ReviewEffects>(await Review());
+        Assert.Null(held.Dependency);
+        Assert.Contains("Still held", held.Guidance);
         requests[key] = requests[key] with { SelectedOptionId = ContributionAdmission.Admit, Rationale = "Both original briefs now validate" };
+        var approved = requests[key];
+        requests[key] = approved with { TypeData = JsonSerializer.SerializeToElement(admission with { ArtifactDigest = "different" }, JsonSerializerOptions.Web) };
+        Assert.NotNull(await Review());
+        requests[key] = approved with { DecidedByOrganizationUserId = Guid.NewGuid() };
+        Assert.NotNull(await Review());
+        requests[key] = approved;
         Assert.Null(await Review());
         Assert.Single(requests);
     }
