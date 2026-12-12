@@ -308,7 +308,7 @@ public sealed partial class SpecialistAgent
     {
         var completed = allItems.Where(x => x.Status.Equals("Done", StringComparison.OrdinalIgnoreCase) ||
             x.Status.Equals("Completed", StringComparison.OrdinalIgnoreCase)).Select(x => x.Id).ToHashSet();
-        var eligible = candidates.Where(x => !completed.Contains(x.Id) && HasStaffedExecution(x) && (estimationOnly || MissingDelegations(x).Count == 0)).ToList();
+        var eligible = candidates.Where(x => !completed.Contains(x.Id) && !WaitingForScaffold(x, allItems) && HasStaffedExecution(x) && (estimationOnly || MissingDelegations(x).Count == 0)).ToList();
         while (true)
         {
             var ids = eligible.Select(x => x.Id).ToHashSet();

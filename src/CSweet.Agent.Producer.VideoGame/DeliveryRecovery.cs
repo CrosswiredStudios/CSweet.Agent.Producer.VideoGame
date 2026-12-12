@@ -28,6 +28,9 @@ public sealed partial class SpecialistAgent
                 {
                     var comments = await TicketConversations.Discussion.ReadAsync(board.Id, item.WorkItemId, context, token);
                     request = AnsweredDiscussionRetry(board.Id, execution.Id, item.WorkItemId, stage, comments);
+                    if (request is null && ReplacementDiscussionEscalation(board.Id, item, stage, comments) is not null)
+                        request = IntegratedScaffoldRetry(await context.Platform.Work.ReadBoardAsync(board.Id, token),
+                            execution, item, stage, comments);
                 }
                 if (request is null) continue;
                 await context.Platform.Work.RetryBlockedStageAsync(request, token);

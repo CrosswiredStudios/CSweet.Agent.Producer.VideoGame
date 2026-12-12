@@ -1,6 +1,6 @@
-# Producer 6.24.19
+# Producer 6.24.20
 
-Gabriel ties a recovered Story's planning task to the exact pending decision so it can resume as soon as the manager answers. [Release notes](releases/6.24.19.md)
+Gabriel ties a recovered Story's planning task to the exact pending decision so it can resume as soon as the manager answers. [Release notes](releases/6.24.20.md)
 
 Gabriel keeps a reopened secondary refinement available while reassessing kickoff staffing and the first eligible Epic. [Release notes](releases/6.24.3.md)
 
