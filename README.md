@@ -1,6 +1,6 @@
-# Producer 6.24.20
+# Producer 6.24.21
 
-Gabriel ties a recovered Story's planning task to the exact pending decision so it can resume as soon as the manager answers. [Release notes](releases/6.24.20.md)
+Gabriel checks a submitted verification record against the exact ticket revision and separates this evidence from the original planning documents. [Release notes](releases/6.24.21.md)
 
 Gabriel keeps a reopened secondary refinement available while reassessing kickoff staffing and the first eligible Epic. [Release notes](releases/6.24.3.md)
 
