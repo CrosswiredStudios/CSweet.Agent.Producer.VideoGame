@@ -514,7 +514,7 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase
         {
             var assignment = DeserializePayload<WorkExecutionAssignment>(request.Arguments);
             if (assignment is not null && ArtifactDeliveryReview.Supports(assignment))
-                return await ArtifactDeliveryReview.ExecuteAsync(assignment, context,
+                return await ArtifactDeliveryReview.ExecuteAsync(await WithSubmissionEvidenceAsync(assignment, context, cancellationToken), context,
                     context.CreateChatClient(new AgentLlmSelection(Settings.GetGuid("llmProviderId") ?? throw new InvalidOperationException("Configure an evidence review provider."), Settings.GetString("llmModel"))), cancellationToken);
             if (ProjectDeliveryReview.Supports(assignment) && assignment!.StageKey == "merge-decision")
                 return await ProjectDeliveryReview.ExecuteAsync(assignment, context,
