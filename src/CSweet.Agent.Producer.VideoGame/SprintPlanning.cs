@@ -109,11 +109,12 @@ public sealed partial class SpecialistAgent
     internal static IReadOnlyList<WorkItem> PendingSprintCandidates(IReadOnlyList<WorkItem> items, IReadOnlyList<WorkSprint> sprints,
         IReadOnlySet<Guid>? authorizedCorrections = null)
     {
-        var sprint = PlannedSprint(sprints);
+        var held = authorizedCorrections is { Count: > 0 } ? sprints.SingleOrDefault(s => s.Status == "AwaitingAcceptance") : null;
+        var sprint = held ?? PlannedSprint(sprints);
         var candidates = items.Where(item => (authorizedCorrections is not { Count: > 0 } || authorizedCorrections.Contains(item.Id)) &&
             IsSprintCandidate(item, sprints, authorizedCorrections) &&
             (item.SprintId is null || item.SprintId == sprint?.Id)).ToArray();
-        if (sprint is null) return candidates;
+        if (sprint is null || held is not null) return candidates;
         var selected = candidates.Where(item => item.SprintId == sprint.Id).ToArray();
         return selected.Length > 0 ? selected : candidates;
     }
@@ -231,6 +232,7 @@ public sealed partial class SpecialistAgent
     internal static bool IsSprintCandidate(WorkItem item, IReadOnlyList<WorkSprint> sprints,IReadOnlySet<Guid>? authorizedCorrections=null) =>
         item.ExecutionMode == WorkItemExecutionModes.Executable &&
         item.Status is not ("Done" or WorkStatuses.Completed or WorkStatuses.Cancelled) &&
-        (item.SprintId is null || sprints.Any(x => x.Id == item.SprintId && x.Status == "Planned")) &&
+        (item.SprintId is null || sprints.Any(x => x.Id == item.SprintId &&
+            (x.Status == "Planned" || x.Status == "AwaitingAcceptance" && authorizedCorrections?.Contains(item.Id) == true))) &&
         (item.ProposalProvenance is not null||authorizedCorrections?.Contains(item.Id)==true);
 }

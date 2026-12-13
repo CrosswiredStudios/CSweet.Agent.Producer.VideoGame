@@ -24,7 +24,8 @@ public sealed partial class SpecialistAgent
             board = await context.Platform.Work.ReadBoardAsync(boardId, cancellationToken);
         }
         var scope = board.Items.Where(x => x.SprintId == sprintId &&
-            x.ExecutionMode == WorkItemExecutionModes.Executable).ToArray();
+            x.ExecutionMode == WorkItemExecutionModes.Executable &&
+            x.Status is not ("Completed" or "Done" or "Cancelled")).ToArray();
         var pending = scope.Where(x => x.Delivery is null).ToArray();
         if (pending.Length == 0) return null;
         if (commitment.WorkContext?.WorkstreamId is not { } projectId ||

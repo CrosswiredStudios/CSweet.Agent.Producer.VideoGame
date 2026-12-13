@@ -1,6 +1,6 @@
-# Producer 6.24.23
+# Producer 6.24.24
 
-Gabriel recognizes the link between a paused review and its assigned repair plan during staffing and sprint preflight. [Release notes](releases/6.24.23.md)
+Gabriel recognizes the link between a paused review and its assigned repair plan during staffing and sprint preflight. [Release notes](releases/6.24.24.md)
 
 Gabriel checks a submitted verification record against the exact ticket revision and separates this evidence from the original planning documents. [Release notes](releases/6.24.21.md)
 
