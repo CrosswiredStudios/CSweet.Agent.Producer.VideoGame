@@ -110,7 +110,8 @@ public sealed partial class SpecialistAgent
         IReadOnlySet<Guid>? authorizedCorrections = null)
     {
         var sprint = PlannedSprint(sprints);
-        var candidates = items.Where(item => IsSprintCandidate(item, sprints, authorizedCorrections) &&
+        var candidates = items.Where(item => (authorizedCorrections is not { Count: > 0 } || authorizedCorrections.Contains(item.Id)) &&
+            IsSprintCandidate(item, sprints, authorizedCorrections) &&
             (item.SprintId is null || item.SprintId == sprint?.Id)).ToArray();
         if (sprint is null) return candidates;
         var selected = candidates.Where(item => item.SprintId == sprint.Id).ToArray();

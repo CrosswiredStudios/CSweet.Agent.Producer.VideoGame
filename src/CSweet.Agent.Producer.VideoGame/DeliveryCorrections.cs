@@ -53,9 +53,22 @@ public sealed partial class SpecialistAgent
             state?.Payload.PlanningCycles.TryGetValue(request.WorkstreamId,out var cycle)!=true||cycle?.ReconciledDigest is null)
             throw new InvalidOperationException("The correction needs current manager-owned planning context before sprint preparation.");
         var sprints=await context.Platform.Work.ListSprintsAsync(request.BoardId,ct);
-        await EnsureCommitmentAsync(SprintEstimationCorrelation(request.BoardId,cycle.ReconciledDigest,PlanningSprintSequence(sprints))+":correction:"+request.CorrectionId.ToString("N"),
+        var ids = request.TaskIds.ToHashSet();
+        var pending = board.Items.Where(t => ids.Contains(t.Id) && t.Delivery?.DeliveryPlanId == request.FollowUpPlanId &&
+            IsSprintCandidate(t, sprints, ids)).OrderBy(t => t.Id).FirstOrDefault();
+        if (pending is null) return; // No new estimation while the linked sprint executes or awaits review.
+        var correlation = CorrectionEstimationCorrelation(request.BoardId, cycle.ReconciledDigest,
+            PlanningSprintSequence(sprints), request.CorrectionId);
+        await EnsureCommitmentAsync(correlation,
             "Prepare retained corrective work","Estimate the authorized repair, assess current staffing and capacity, then choose a coherent sprint scope. Keep existing successful history.",
-            WorkPriorities.High,new(WorkstreamId:request.WorkstreamId,TeamId:team,BoardId:request.BoardId,WorkItemId:request.TaskIds.FirstOrDefault(),SourceFingerprint:cycle.ReconciledDigest),context,ct);
+            WorkPriorities.High,new(WorkstreamId:request.WorkstreamId,TeamId:team,BoardId:request.BoardId,WorkItemId:pending.Id,SourceFingerprint:cycle.ReconciledDigest),context,ct);
+    }
+
+    internal static string CorrectionEstimationCorrelation(Guid board, string digest, int sequence, Guid correction)
+    {
+        var identity = $"{SprintEstimationCorrelation(board, digest, sequence)}:correction:{correction:N}";
+        // Keep the routing prefix, and retain existing valid keys across upgrades.
+        return identity.Length <= 160 ? identity : $"{EstimationCommitmentPrefix}correction:{ProducerPolicyFingerprint.Digest(identity)}";
     }
 
     private async Task<PersonalTodoResult> ReconcileCorrectivePlanningAsync(PersonalTodoItem item,AgentRuntimeContext context,CancellationToken ct)
@@ -68,11 +81,16 @@ public sealed partial class SpecialistAgent
             PersonalTodoResult.Blocked("Gabriel owns corrective refinement for "+id+": "+current.WaitingReason);
     }
 
-    private static async Task<IReadOnlySet<Guid>> ReadAuthorizedCorrectiveItemsAsync(Guid project,AgentRuntimeContext context,CancellationToken ct)
+    private static async Task<IReadOnlySet<Guid>> ReadAuthorizedCorrectiveItemsAsync(Guid project, Guid board, Guid anchor,
+        AgentRuntimeContext context,CancellationToken ct)
     {
         var history=await ReadProjectDeliveryHistoryAsync(project,context,ct);
-        return history.Where(p=>p.ManagerOrganizationUserId.ToString()==context.Identity?.EmployeeId&&p.Status is "Active" or "Paused")
-            .SelectMany(p=>p.Corrections.Where(c=>c.OwnerOrganizationUserId==p.ManagerOrganizationUserId&&c.Status!="Completed"&&
-                c.FollowUpPlanId is {} next&&history.Any(n=>n.Id==next&&n.Status=="Active"))).SelectMany(c=>c.RemediationTaskIds??[]).ToHashSet();
+        return history.Where(p => p.WorkstreamId == project && p.ManagerOrganizationUserId.ToString() == context.Identity?.EmployeeId &&
+                p.Status is "Active" or "Paused")
+            .SelectMany(p => p.Corrections.Where(c => c.BoardId == board && c.OwnerOrganizationUserId == p.ManagerOrganizationUserId &&
+                c.Status == "Assigned" && c.RemediationTaskIds?.Contains(anchor) == true &&
+                c.FollowUpPlanId is { } next && history.Any(n => n.Id == next && n.Status == "Active" &&
+                    n.WorkstreamId == project && n.ManagerOrganizationUserId == p.ManagerOrganizationUserId)))
+            .SelectMany(c => c.RemediationTaskIds!).ToHashSet();
     }
 }
