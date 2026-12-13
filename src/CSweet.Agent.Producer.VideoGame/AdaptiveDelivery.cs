@@ -116,7 +116,10 @@ public sealed partial class SpecialistAgent
             role = descriptions?.TryGetValue(group.Key, out var description) == true
                 ? description.Apply(role, producerId, directorId) : role;
             if (sprintScope is not null && group.Key == "game-quality-assurance" && group.All(r => r.StageKey == "quality"))
-                role = role with { Timing = $"Assign before {sprintScope} starts. Verify each named candidate when available and finish at its recorded quality result. Further coverage requires its own workload assessment." };
+                role = role with {
+                    Purpose = "One independent verifier for only the following quality stages. Further coverage requires its own workload evidence.\n" + role.Purpose,
+                    Timing = $"Assign before {sprintScope} starts. Verify each named candidate when available and finish at its recorded quality result. Further coverage requires its own workload assessment."
+                };
             roles.Add(role);
             additions.Add(role);
             proposed = true;
@@ -146,6 +149,19 @@ public sealed partial class SpecialistAgent
                     return latest;
                 var answer = await answerReview(latest, sprintEvidence, additions);
                 if (answer.CanSupportRequest != true) return latest;
+                if (answer.VerificationOrder is { } order)
+                {
+                    foreach (var role in additions.Where(r => r.RoleKey == "game-quality-assurance" &&
+                        r.RequiredCapabilities.Contains("platform.artifact.read.v1") && r.RequiredCapabilities.Contains("compute.execute.v1")).ToArray())
+                    {
+                        var timing = order == "record-first"
+                            ? "When both outputs are ready, check the submitted record first, then test the build."
+                            : "Check each output as it becomes available without waiting for the other.";
+                        var revised = role with { Timing = role.Timing + " " + timing };
+                        roles[roles.IndexOf(role)] = revised;
+                        additions[additions.IndexOf(role)] = revised;
+                    }
+                }
                 assessmentReason = answer.Rationale;
                 alternatives = answer.Alternatives;
             }

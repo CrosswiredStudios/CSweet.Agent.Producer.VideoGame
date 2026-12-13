@@ -79,6 +79,19 @@ public sealed partial class SpecialistAgent
     private static WorkTechnicalDelegationRecommendation SprintTicketEvidence(WorkItem ticket, WorkTechnicalDelegationRecommendation requirement, string? authorRole)
     {
         var rationale = $"{ticket.Identifier} {ticket.Title} ({requirement.StageKey}, {requirement.RequiredRoleKey}). {requirement.Rationale}";
+        if (requirement.StageKey == "quality" && RoleTaxonomy.CoreRoleKey(requirement.RequiredRoleKey) == "software-qa" &&
+            authorRole is not null && !PlannedDeliveryReview.DeliversCode(ticket, authorRole))
+        {
+            // The named task is upstream work. Its instructions belong to the author, not to QA.
+            return requirement with {
+                Rationale = $"{ticket.Identifier ?? ticket.Title} (quality, {requirement.RequiredRoleKey}): independent evidence check only. " +
+                    $"The {authorRole} retains specialist execution and authors the authoritative record. " +
+                    "After publication, compare the delivered evidence with the ticket criteria and cited revision. " +
+                    "Record a separate quality pass or failure with missing evidence. Do not repeat the author's review, " +
+                    "replace the record, or approve scope. Acceptance stays with its existing owner.",
+                RequiredCapabilityKeys = requirement.RequiredCapabilityKeys.Concat(ArtifactQualityCapabilities).Distinct().ToArray()
+            };
+        }
         if (ticket.Planning?.AcceptanceCriteria is { Count: > 0 } criteria)
             rationale += "\nAcceptance criteria:\n- " + string.Join("\n- ", criteria);
         if (requirement.StageKey == "quality" && RoleTaxonomy.CoreRoleKey(requirement.RequiredRoleKey) == "software-qa")
@@ -119,10 +132,14 @@ public sealed partial class SpecialistAgent
         return selected.Length > 0 ? selected : candidates;
     }
 
-    internal sealed record SprintStaffingAnswer(bool? CanSupportRequest, string Rationale, IReadOnlyList<string> Alternatives);
+    private static readonly string[] ArtifactQualityCapabilities =
+        ["work.execution.run", "work.delivery.read.v1", "work.delivery.evidence.read.v1", "work.item.read", "platform.artifact.read.v1"];
 
-    private static async Task<IReadOnlyList<string>> RecordSprintQualityStagesAsync(Guid board, WorkSprint sprint,
-        AgentRuntimeContext context, CancellationToken token)
+    internal sealed record SprintStaffingAnswer(bool? CanSupportRequest, string Rationale, IReadOnlyList<string> Alternatives,
+        string? VerificationOrder = null);
+
+    private static async Task<IReadOnlyList<string>> RecordSprintQualityStagesAsync(Guid board, WorkSprint sprint, AgentTeamContext roster,
+        List<WorkTechnicalDelegationRecommendation> vacancies, AgentRuntimeContext context, CancellationToken token)
     {
         var detail = await context.Platform.Work.ReadBoardAsync(board, token);
         var recorded = new List<string>();
@@ -130,20 +147,33 @@ public sealed partial class SpecialistAgent
             t.ProposalProvenance is not null && t.Planning is not null && t.Delivery?.DeliveryPlanId is null &&
             t.Status is not ("Done" or "Completed" or "Cancelled")))
         {
-            if (SprintAuthorRole(ticket) is not { } author || !PlannedDeliveryReview.DeliversCode(ticket, author)) continue;
+            if (SprintAuthorRole(ticket) is not { } author) continue;
+            var code = PlannedDeliveryReview.DeliversCode(ticket, author);
             var planning = ticket.Planning!;
             var quality = planning.DelegationRecommendations.SingleOrDefault(d => d.StageKey == "quality");
             if (quality is null && !ticket.StageAssignments.Any(a => a.StageKey == "quality"))
             {
-                quality = new("quality", "game-quality-assurance", [WorkManagementCapabilityNames.ExecutionRun], null, true,
+                // Match the execution planner. A manager may accept another author's ordinary
+                // document, but may not independently verify their own output.
+                if (!code && !MissingSprintStaff(ticket, roster, detail.Board.ManagerOrganizationUserId, true)
+                    .Any(g => g.StageKey == "quality" && g.RequiredRoleKey == "game-quality-assurance")) continue;
+                quality = code ? new("quality", "game-quality-assurance", [WorkManagementCapabilityNames.ExecutionRun], null, true,
                     "Independently verify the pinned candidate against the ticket acceptance criteria and record the evidence.")
-                { PreferredSpecializationKeys = [VideoGameSpecializationKeys.BuildValidation, VideoGameSpecializationKeys.RegressionTesting] };
+                { PreferredSpecializationKeys = [VideoGameSpecializationKeys.BuildValidation, VideoGameSpecializationKeys.RegressionTesting] }
+                    : new("quality", "game-quality-assurance", ArtifactQualityCapabilities, null, true,
+                        "Independently verify the submitted evidence against the cited revision and criteria. The execution owner retains the authoritative record.");
                 await context.Platform.Work.RevisePlanningAsync(new ReviseWorkItemPlanningRequest(board, ticket.Id,
                     ticket.Title, ticket.Description, ticket.ParentItemId, planning with
                     { DelegationRecommendations = [.. planning.DelegationRecommendations, quality] }, ticket.Revision, ticket.PlanningRevision,
                     $"producer-quality-stage:{ticket.Id:N}:{ticket.Revision}") { ProposalProvenance = ticket.ProposalProvenance }, token);
             }
-            if (quality?.RequiredRoleKey == "game-quality-assurance") recorded.Add(ticket.Identifier ?? ticket.Title);
+            if (quality?.RequiredRoleKey == "game-quality-assurance" && !ticket.StageAssignments.Any(a => a.StageKey == "quality" && a.AgentInstallationId.HasValue))
+            {
+                recorded.Add(ticket.Identifier ?? ticket.Title);
+                // The first estimation pass can see only previously declared gaps.
+                // Include the newly persisted check in the same request and on replay.
+                vacancies.Add(SprintTicketEvidence(ticket, quality, author));
+            }
         }
         return recorded;
     }
@@ -152,20 +182,22 @@ public sealed partial class SpecialistAgent
         WorkSprint? sprint, AgentTeamContext roster, IReadOnlyList<WorkTechnicalDelegationRecommendation> gaps,
         AgentRuntimeContext context, CancellationToken token)
     {
-        var vacancies = gaps.Where(gap => gap.RequiredRoleKey != "manager").ToArray();
+        var vacancies = gaps.Where(gap => gap.RequiredRoleKey != "manager").ToList();
         var scope = sprint is null ? "Selected sprint work" : $"{sprint.Name} ({sprint.Id:D})";
         IReadOnlyList<string> qualityTickets = sprint is { Status: "Planned" } && vacancies.Any(g => g.StageKey == "quality" && g.RequiredRoleKey == "game-quality-assurance")
-            ? await RecordSprintQualityStagesAsync(board, sprint, context, token) : [];
+            ? await RecordSprintQualityStagesAsync(board, sprint, roster, vacancies, context, token) : [];
         string[] coverageAlternatives = qualityTickets.Count == 0 ? [] : [
             $"Reuse was assessed against the quality delegation on {string.Join(", ", qualityTickets)}. Engineering and technical review remain assigned independently. Covering verification with either requires an independent assignee eligible for game-quality-assurance; no eligible installation covers this gap on the current roster.",
-            "Sequence verification after each candidate build. The verifier can perform checks then, but sprint readiness requires an eligible quality assignee before dispatch. Deferring the assignment delays the selected code tickets."
+            "Sequence verification after each output is submitted. Sprint readiness requires an eligible quality assignee before dispatch. Deferring the assignment delays the selected tickets."
         ];
         string? unresolved = null;
         async Task<SprintStaffingAnswer> AnswerReview(ResourceChangeRequestResponse returned, string evidence, IReadOnlyList<ResourceChangeRole> proposedRoles)
         {
-            var facts = new { returned.Id, returned.DecisionComment, previous = returned.Deltas, proposedRoles, scope, evidence,
+            var mixed = proposedRoles.Any(r => r.RoleKey == "game-quality-assurance" &&
+                r.RequiredCapabilities.Contains("platform.artifact.read.v1") && r.RequiredCapabilities.Contains("compute.execute.v1"));
+            var facts = new { mixed, returned.Id, returned.DecisionComment, previous = returned.Deltas, proposedRoles, scope, evidence,
                 recordedQualityDelegations = qualityTickets, assessedAlternatives = coverageAlternatives, roster.Members };
-            var key = AgentOperatingStateKey.Create("producer-sprint-staffing-answer.v2", facts);
+            var key = AgentOperatingStateKey.Create("producer-sprint-staffing-answer.v3", facts);
             var answer = await PitchProtocol.CachedAsync(key, context, async () =>
             {
                 var provider = Settings.GetGuid("llmProviderId") ?? throw new InvalidOperationException("Configure the Producer staffing provider.");
@@ -184,14 +216,20 @@ public sealed partial class SpecialistAgent
                         Assess the revised proposedRoles including their actual timing and specializations. The previous deltas are historical.
                         An assigned quality stage requires its declared role even for a small workload. Build or merge skills alone cannot satisfy that assignment.
                         Distinguish the need to assign coverage before dispatch from when verification begins. Do not assume permanent or full-time workload.
-                        Return only a JSON object with these exact fields: {"canSupportRequest":true,"rationale":"...","alternatives":["...","..."]}.
+                        The code verifier tests a build. An evidence check on a submitted record does not transfer authorship,
+                        redo a document review, or require permission to edit that document. The quality result belongs to its own stage.
+                        Evaluate whether the revised package satisfies the returned concerns, including any offered alternatives.
+                        For mixed work choose verificationOrder "as-ready" to check each output when ready or "record-first"
+                        to check the submitted record before build tests. Do not impose new dependencies or change accepted scope.
+                        Return only JSON: {"canSupportRequest":true,"rationale":"...","alternatives":["...","..."],"verificationOrder":"as-ready"}.
                         Use a boolean, one concise rationale and an array of plain strings for reuse and sequencing with their consequences.
                         If the revised proposal still cannot be justified, use false and name the concrete change or decision and its owner. Never invent approvals.
                         """), new(ChatRole.User, JsonSerializer.Serialize(facts))],
                     new AgentModelJsonRequest<SprintStaffingAnswer>("returned sprint staffing request") {
                         CorrectionLimit = 1, Options = ResponseOptions(), Normalize = a =>
-                            a.CanSupportRequest.HasValue && !string.IsNullOrWhiteSpace(a.Rationale) && a.Alternatives is { Count: > 0 } && a.Alternatives.All(x => !string.IsNullOrWhiteSpace(x))
-                            ? a : throw new AgentModelJsonException("Return JSON with canSupportRequest (boolean), rationale (nonempty string) and alternatives (nonempty array of plain strings).")
+                            a.CanSupportRequest.HasValue && (a.VerificationOrder is null or "as-ready" or "record-first") &&
+                            (!mixed || a.CanSupportRequest == false || a.VerificationOrder is not null) && !string.IsNullOrWhiteSpace(a.Rationale) && a.Alternatives is { Count: > 0 } && a.Alternatives.All(x => !string.IsNullOrWhiteSpace(x))
+                            ? a : throw new AgentModelJsonException("Return JSON with canSupportRequest (boolean), rationale (nonempty string) and alternatives (nonempty array of plain strings), and verificationOrder (as-ready or record-first).")
                     }, token);
             }, token);
             if (answer.CanSupportRequest == false) unresolved = answer.Rationale;
