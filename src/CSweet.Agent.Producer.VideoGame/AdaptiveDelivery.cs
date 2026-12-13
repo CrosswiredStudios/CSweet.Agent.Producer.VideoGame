@@ -71,6 +71,11 @@ public sealed partial class SpecialistAgent
             null, true, proposal.Title) { RequiredSpecializationKeys = proposal.RequiredSpecializationKeys,
             PreferredSpecializationKeys = proposal.PreferredSpecializationKeys };
 
+    private const string RecordFirst = "When both outputs are ready, check the submitted record first, then test the build.";
+    private const string AsReady = "Check each output as it becomes available without waiting for the other.";
+    private static bool HasQualitySchedule(string? timing) => timing is not null &&
+        (timing.EndsWith(RecordFirst, StringComparison.Ordinal) || timing.EndsWith(AsReady, StringComparison.Ordinal));
+
     private static async Task<ResourceChangeRequestResponse?> ProposeCoverageAsync(Guid workstreamId, Guid? boardId, AgentTeamContext roster,
         IReadOnlyList<WorkTechnicalDelegationRecommendation> requirements, AgentRuntimeContext context, CancellationToken token, string? acceptedBriefDigest = null, Guid? correctionOf = null, string? assessmentReason = null,
         bool reconcileCorrection = false, IReadOnlyDictionary<string, StaffingWorkDescription>? descriptions = null,
@@ -120,6 +125,13 @@ public sealed partial class SpecialistAgent
                     Purpose = "One independent verifier for only the following quality stages. Further coverage requires its own workload evidence.\n" + role.Purpose,
                     Timing = $"Assign before {sprintScope} starts. Verify each named candidate when available and finish at its recorded quality result. Further coverage requires its own workload assessment."
                 };
+            // Retain only our own bounded timing for the same sprint and verification duties.
+            if (sprintScope is not null && role.RoleKey == "game-quality-assurance" &&
+                role.RequiredCapabilities.Contains("platform.artifact.read.v1") && role.RequiredCapabilities.Contains("compute.execute.v1") &&
+                latest is { Status: "RevisionRequested" } &&
+                latest.Deltas.FirstOrDefault(d => d.Role.RoleKey == role.RoleKey)?.Role.Timing is { } priorTiming &&
+                (priorTiming == role.Timing + " " + AsReady || priorTiming == role.Timing + " " + RecordFirst))
+                role = role with { Timing = priorTiming };
             roles.Add(role);
             additions.Add(role);
             proposed = true;
@@ -154,9 +166,8 @@ public sealed partial class SpecialistAgent
                     foreach (var role in additions.Where(r => r.RoleKey == "game-quality-assurance" &&
                         r.RequiredCapabilities.Contains("platform.artifact.read.v1") && r.RequiredCapabilities.Contains("compute.execute.v1")).ToArray())
                     {
-                        var timing = order == "record-first"
-                            ? "When both outputs are ready, check the submitted record first, then test the build."
-                            : "Check each output as it becomes available without waiting for the other.";
+                        if (HasQualitySchedule(role.Timing)) continue;
+                        var timing = order == "record-first" ? RecordFirst : AsReady;
                         var revised = role with { Timing = role.Timing + " " + timing };
                         roles[roles.IndexOf(role)] = revised;
                         additions[additions.IndexOf(role)] = revised;

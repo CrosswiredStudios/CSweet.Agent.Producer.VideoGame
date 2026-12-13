@@ -1,6 +1,6 @@
-# Producer 6.24.25
+# Producer 6.24.26
 
-Gabriel separates implementation checks from verification of a submitted record when staffing a sprint. [Release notes](releases/6.24.25.md)
+Gabriel separates implementation checks from verification of a submitted record when staffing a sprint. [Release notes](releases/6.24.26.md)
 
 Gabriel checks a submitted verification record against the exact ticket revision and separates this evidence from the original planning documents. [Release notes](releases/6.24.21.md)
 

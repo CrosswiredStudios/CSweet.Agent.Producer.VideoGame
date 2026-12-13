@@ -76,6 +76,12 @@ public sealed partial class SpecialistAgent
         ticket.Planning?.DelegationRecommendations.FirstOrDefault(d => d.StageKey == "specialist-execution")?.RequiredRoleKey ??
         PrimaryExecutionAssignment(ticket)?.Requirements?.RequiredRoleKey;
 
+    private const string QualityResultChannel =
+        " The verifier emits pass/fail and observations as this quality stage's own delivery evidence. " +
+        "The required work.execution.run callback returns WorkExecutionOutcomeV1 (Disposition, Output and Evidence) " +
+        "for the assigned stage and attempt. The platform persists that response. Nothing is written to the underlying " +
+        "document or the author's review record. No ticket comment or artifact write is needed.";
+
     private static WorkTechnicalDelegationRecommendation SprintTicketEvidence(WorkItem ticket, WorkTechnicalDelegationRecommendation requirement, string? authorRole)
     {
         var rationale = $"{ticket.Identifier} {ticket.Title} ({requirement.StageKey}, {requirement.RequiredRoleKey}). {requirement.Rationale}";
@@ -88,7 +94,7 @@ public sealed partial class SpecialistAgent
                     $"The {authorRole} retains specialist execution and authors the authoritative record. " +
                     "After publication, compare the delivered evidence with the ticket criteria and cited revision. " +
                     "Record a separate quality pass or failure with missing evidence. Do not repeat the author's review, " +
-                    "replace the record, or approve scope. Acceptance stays with its existing owner.",
+                    "replace the record, or approve scope. Acceptance stays with its existing owner." + QualityResultChannel,
                 RequiredCapabilityKeys = requirement.RequiredCapabilityKeys.Concat(ArtifactQualityCapabilities).Distinct().ToArray()
             };
         }
@@ -96,7 +102,7 @@ public sealed partial class SpecialistAgent
             rationale += "\nAcceptance criteria:\n- " + string.Join("\n- ", criteria);
         if (requirement.StageKey == "quality" && RoleTaxonomy.CoreRoleKey(requirement.RequiredRoleKey) == "software-qa")
         {
-            rationale += "\nSprint readiness requires an eligible independent quality-stage assignee before dispatch. The task author implements the deliverable. QA starts verification when the exact candidate is available, uses authorized build and test evidence, and records an observed pass or failure against each criterion. Technical review and milestone acceptance retain their existing owners.";
+            rationale += "\nSprint readiness requires an eligible independent quality-stage assignee before dispatch. The task author implements the deliverable. QA starts verification when the exact candidate is available, uses authorized build and test evidence, and records an observed pass or failure against each criterion. Technical review and milestone acceptance retain their existing owners." + QualityResultChannel;
             var capabilities = requirement.RequiredCapabilityKeys;
             if (authorRole is not null && PlannedDeliveryReview.DeliversCode(ticket, authorRole))
             {
@@ -195,9 +201,10 @@ public sealed partial class SpecialistAgent
         {
             var mixed = proposedRoles.Any(r => r.RoleKey == "game-quality-assurance" &&
                 r.RequiredCapabilities.Contains("platform.artifact.read.v1") && r.RequiredCapabilities.Contains("compute.execute.v1"));
-            var facts = new { mixed, returned.Id, returned.DecisionComment, previous = returned.Deltas, proposedRoles, scope, evidence,
+            var scheduled = proposedRoles.Any(r => r.RoleKey == "game-quality-assurance" && HasQualitySchedule(r.Timing));
+            var facts = new { mixed, scheduled, returned.Id, returned.DecisionComment, previous = returned.Deltas, proposedRoles, scope, evidence,
                 recordedQualityDelegations = qualityTickets, assessedAlternatives = coverageAlternatives, roster.Members };
-            var key = AgentOperatingStateKey.Create("producer-sprint-staffing-answer.v3", facts);
+            var key = AgentOperatingStateKey.Create("producer-sprint-staffing-answer.v4", facts);
             var answer = await PitchProtocol.CachedAsync(key, context, async () =>
             {
                 var provider = Settings.GetGuid("llmProviderId") ?? throw new InvalidOperationException("Configure the Producer staffing provider.");
@@ -209,7 +216,7 @@ public sealed partial class SpecialistAgent
                         A declared specialist-execution author and an independent quality-stage verifier perform different work.
                         For reuse, compare actual role eligibility and independence as well as skills. Consider bounded coverage and sequencing.
                         Hiring matches required capabilities against the candidate's provided capabilities and approved operating grants.
-                        ExecutionRun dispatches the stage. Required compute and delivery grants are eligibility criteria; the proposal does not grant them.
+                        ExecutionRun dispatches the stage and accepts its result including evidence via the callback response. Required compute and delivery grants are eligibility criteria; the proposal does not grant them.
                         Preferred specializations describe the candidate sought and need not already be present on the roster.
                         Recorded quality delegations are persisted ticket requirements. Naming the person occurs after a hire.
                         Build-validation and regression-testing are existing Video Game QA specialization keys. Evaluate the written alternatives supplied.
@@ -219,7 +226,7 @@ public sealed partial class SpecialistAgent
                         The code verifier tests a build. An evidence check on a submitted record does not transfer authorship,
                         redo a document review, or require permission to edit that document. The quality result belongs to its own stage.
                         Evaluate whether the revised package satisfies the returned concerns, including any offered alternatives.
-                        For mixed work choose verificationOrder "as-ready" to check each output when ready or "record-first"
+                        When scheduled is true retain the existing order and omit verificationOrder. Otherwise for mixed work choose verificationOrder "as-ready" to check each output when ready or "record-first"
                         to check the submitted record before build tests. Do not impose new dependencies or change accepted scope.
                         Return only JSON: {"canSupportRequest":true,"rationale":"...","alternatives":["...","..."],"verificationOrder":"as-ready"}.
                         Use a boolean, one concise rationale and an array of plain strings for reuse and sequencing with their consequences.
@@ -228,7 +235,7 @@ public sealed partial class SpecialistAgent
                     new AgentModelJsonRequest<SprintStaffingAnswer>("returned sprint staffing request") {
                         CorrectionLimit = 1, Options = ResponseOptions(), Normalize = a =>
                             a.CanSupportRequest.HasValue && (a.VerificationOrder is null or "as-ready" or "record-first") &&
-                            (!mixed || a.CanSupportRequest == false || a.VerificationOrder is not null) && !string.IsNullOrWhiteSpace(a.Rationale) && a.Alternatives is { Count: > 0 } && a.Alternatives.All(x => !string.IsNullOrWhiteSpace(x))
+                            (!mixed || scheduled || a.CanSupportRequest == false || a.VerificationOrder is not null) && !string.IsNullOrWhiteSpace(a.Rationale) && a.Alternatives is { Count: > 0 } && a.Alternatives.All(x => !string.IsNullOrWhiteSpace(x))
                             ? a : throw new AgentModelJsonException("Return JSON with canSupportRequest (boolean), rationale (nonempty string) and alternatives (nonempty array of plain strings), and verificationOrder (as-ready or record-first).")
                     }, token);
             }, token);
