@@ -20,7 +20,7 @@ public sealed partial class SpecialistAgent
         await DecisionContinuations.ReadCurrentAsync(context.Platform, id, project, ct) is { Status: DecisionStatuses.Decided } current &&
         current.Id == id && current.Revision == revision;
     private static string PreparationKey(Guid sprint) => "producer-sprint-preparation:" + sprint.ToString("N");
-    private static string PreparedScope(IEnumerable<WorkItem> tickets, long rosterRevision) =>
+    internal static string PreparedScope(IEnumerable<WorkItem> tickets, long rosterRevision) =>
         ProducerPolicyFingerprint.Digest(System.Text.Json.JsonSerializer.Serialize(new { rosterRevision,
             tickets = tickets.OrderBy(t => t.Id).Select(t => new { t.Id, t.PlanningRevision, t.EstimatePoints,
                 estimate = t.EstimateProvenance?.SourceDigest, author = PrimaryExecutionAssignment(t)?.AgentInstallationId }) }));

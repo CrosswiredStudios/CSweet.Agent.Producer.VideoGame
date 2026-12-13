@@ -42,7 +42,7 @@ public sealed partial class SpecialistAgent
     // Re-read board, roster and execution for every recovery. An event is a wake hint,
     // never a grant to change ownership. Host revision checks arbitrate dispatch races.
     internal static async Task<string?> StaffWorkflowAsync(WorkBoardSummary board, AgentTeamContext roster,
-        string profileDigest, AgentRuntimeContext context, CancellationToken token)
+        string profileDigest, AgentRuntimeContext context, CancellationToken token, Guid? readinessSprintId = null)
     {
         if (board.ManagerOrganizationUserId is not { } manager || manager.ToString() != context.Identity?.EmployeeId || board.WorkstreamId is not { } project)
             return "Workflow staffing requires the current board manager and project.";
@@ -62,10 +62,13 @@ public sealed partial class SpecialistAgent
                 var portfolio = await context.Platform.ReadOperatingStateAsync<ProducerOperatingState>(ProjectStateKeys.Portfolio("producer"), token);
                 if (portfolio?.Payload.PlanningCycles.TryGetValue(project, out var cycle) == true && cycle.Progressive is not null)
                 {
-                    var plans = await context.Platform.Work.ReadDeliveryPlansAsync(new(project), token);
+                    var plans = await ReadProjectDeliveryHistoryAsync(project, context, token);
+                    // A correction already has authoritative delivery and staffing bindings.
+                    // Rebuilding the original increment would select completed siblings as well.
+                    var pinned = plans.Where(p => p.Status is "Active" or "Paused" or "Draft").ToArray();
+                    if (pinned.Length > 1 && HasBoundCorrectiveScope(detail, pinned, readinessSprintId)) return null;
                     if (cycle.AdaptivePlanning)
                     {
-                        var pinned = plans.Where(p => p.Status is "Active" or "Paused" or "Draft").ToArray();
                         if (pinned.Length > 1) return "Reconcile the multiple pending delivery plans.";
                         if (pinned.SingleOrDefault() is { Status: "Active" } currentPlan)
                             await ReconcileAppliedScopeInputsAsync(board.Id,currentPlan,context,token);
