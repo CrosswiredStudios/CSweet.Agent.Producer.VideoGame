@@ -75,6 +75,12 @@ public sealed partial class SpecialistAgent
             stage.LastError?.StartsWith("agent-failure:v1;", StringComparison.Ordinal) != true) return null;
         var fields = stage.LastError.Split(';');
         string? Value(string key) => fields.FirstOrDefault(x => x.StartsWith(key + "=", StringComparison.Ordinal))?[(key.Length + 1)..];
+        if (stage.LastError == "agent-failure:v1;code=task.repeated_issue;retryable=false;cause=workspace.command.timeout")
+            return new(boardId, executionId, stage.Id, $"producer-timeout-diagnosis:{stage.Id:N}:{stage.AssignmentRevision}",
+                "Repeated workspace command timeout. Inspect retained files, checkpoints and ticket discussion first. " +
+                "Identify the stalled step with bounded diagnostics, isolate validation stages and repair the cause before replay. " +
+                "If the cause cannot be established, report the blocking evidence instead of repeating the same command.")
+                { ExpectedAssignmentRevision = stage.AssignmentRevision };
         if (Value("retryable") != "false" || Value("code") != "runtime.repeated_operation" || Value("cause") != "workspace.command.timeout" ||
             Value("operation") is not { Length: 64 } operation || !operation.All(Uri.IsHexDigit) ||
             Value("checkpoint") is not { Length: 40 or 64 } checkpoint || !checkpoint.All(Uri.IsHexDigit)) return null;

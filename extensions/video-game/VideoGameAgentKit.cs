@@ -50,11 +50,11 @@ public static class SpecialistAssignmentValidator
             assignment.OrganizationId == Guid.Empty || assignment.BoardId == Guid.Empty ||
             assignment.TaskSprintId == Guid.Empty || assignment.TaskItemId == Guid.Empty)
             throw new ArgumentException("Execution requires authoritative sprint, item, stage, attempt, organization, and board identity.");
-        if (assignment.AssignmentRevision < 1 || assignment.Traversal < 1 || assignment.Attempt < 1)
-            throw new ArgumentException("Assignment revision, traversal, and attempt must be positive.");
+        if (assignment.AssignmentRevision < 1 || assignment.Traversal < 0 || assignment.Attempt < 1)
+            throw new ArgumentException("Assignment revision and attempt must be positive and traversal must be nonnegative.");
         if (assignment.Deadline <= DateTimeOffset.UtcNow)
             throw new ArgumentException("The authoritative execution deadline has expired.");
-        var input = assignment.Input.Deserialize<WorkExecutionInputV1>()
+        var input = assignment.Input.Deserialize<WorkExecutionInputV1>(JsonSerializerOptions.Web)
             ?? throw new ArgumentException("The canonical work execution input is required.");
         if (input.WorkstreamId is null || input.WorkstreamId == Guid.Empty || input.TeamId is null || input.TeamId == Guid.Empty)
             throw new ArgumentException("Canonical workstream and team context are required.");
