@@ -8,8 +8,10 @@ namespace CSweet.Agent.Producer.VideoGame.Tests;
 
 public sealed class CorrectiveSprintRecoveryTests
 {
-    [Fact, Trait("Category", "AgentHarness")]
-    public async Task Assigned_correction_survives_restart_and_replay_without_duplicate_preparation()
+    [Theory, Trait("Category", "AgentHarness")]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Assigned_correction_survives_restart_and_replay_without_duplicate_preparation(bool retainedDraft)
     {
         var now = DateTimeOffset.UtcNow;
         var manager = Guid.NewGuid();
@@ -31,6 +33,12 @@ public sealed class CorrectiveSprintRecoveryTests
         var correction = new WorkDeliveryCorrection(Guid.NewGuid(), Guid.NewGuid(), new string('a', 64), board.Id,
             manager, "Assigned", 3, [Guid.NewGuid()], Guid.NewGuid(), plan.Id, [task.Id, second.Id]);
         var old = plan with { Id = Guid.NewGuid(), Status = "Paused", Corrections = [correction] };
+        var activations = 0;
+        if (retainedDraft)
+        {
+            plan = plan with { Status = "Draft" };
+            old = old with { Corrections = [correction with { Status = "NeedsPlanning" }] };
+        }
         var digest = new string('d', 64);
         var cycle = new ProducerPlanningCycleState(project, board.Id, team, "planning", null, null, null,
             null, null, digest, now);
@@ -40,6 +48,20 @@ public sealed class CorrectiveSprintRecoveryTests
         var todos = new List<PersonalTodoItem>();
         var writes = new List<AddPersonalTodoItemRequest>();
         var runtime = new AgentTestRuntime()
+            .RegisterCapability<CoordinateWorkDeliveryCorrectionRequest, WorkDeliveryPlanResponse>(WorkDeliveryCapabilities.Correct,
+                (request, _) => {
+                    Assert.Equal(plan.Id, request.FollowUpPlanId);
+                    Assert.Equal(correction.RemediationTaskIds, request.RemediationTaskIds);
+                    return Task.FromResult(old = old with { Corrections = [correction] });
+                })
+            .RegisterCapability<ControlWorkDeliveryPlanRequest, WorkDeliveryPlanResponse>(WorkDeliveryCapabilities.Control,
+                (request, _) => {
+                    Assert.Equal("Assigned", Assert.Single(old.Corrections).Status);
+                    Assert.Equal(plan.Id, request.PlanId);
+                    Assert.Equal("activate", request.Action);
+                    activations++;
+                    return Task.FromResult(plan = plan with { Status = "Active" });
+                })
             .RegisterCapability<ReadWorkItemCommentsRequest, WorkItemCommentPage>(WorkItemCapabilities.ReadComments,
                 (_, _) => Task.FromResult(new WorkItemCommentPage([], 1, 20, false, 1)))
             .RegisterCapability<ReadPortfolioRequest, PortfolioResponse>(PlatformCapabilities.PortfolioRead, (_, _) =>
@@ -80,7 +102,8 @@ public sealed class CorrectiveSprintRecoveryTests
         }
         var write = Assert.Single(writes);
         Assert.Equal(173, (SpecialistAgent.SprintEstimationCorrelation(board.Id, digest, 2) + ":correction:" + correction.Id.ToString("N")).Length);
-        Assert.Equal(SpecialistAgent.CorrectionEstimationCorrelation(board.Id, digest, 2, correction.Id), write.CorrelationId);
+        Assert.Equal(retainedDraft ? 1 : 0, activations);
+        Assert.Equal(SpecialistAgent.CorrectionEstimationCorrelation(board.Id, digest, 1, correction.Id), write.CorrelationId);
         Assert.NotEqual(SpecialistAgent.CorrectionEstimationCorrelation(board.Id, digest, 2, Guid.NewGuid()), write.CorrelationId);
         Assert.Equal(digest, write.WorkContext!.SourceFingerprint);
         Assert.Contains(write.WorkContext.WorkItemId!.Value, correction.RemediationTaskIds!);
@@ -88,6 +111,7 @@ public sealed class CorrectiveSprintRecoveryTests
         var ordinary = task with { Id = Guid.NewGuid(), ProposalProvenance = new(Guid.NewGuid(), digest, "ordinary") };
         var pending = SpecialistAgent.PendingSprintCandidates([ordinary, task, second], [sprint], correction.RemediationTaskIds!.ToHashSet());
         Assert.Equal([task.Id, second.Id], pending.Select(t => t.Id));
-        Assert.Empty(SpecialistAgent.PendingSprintCandidates([task with { SprintId = sprint.Id }], [sprint], correction.RemediationTaskIds!.ToHashSet()));
+        Assert.Equal([task.Id, second.Id], SpecialistAgent.PendingSprintCandidates(
+            [task with { SprintId = sprint.Id }, second, ordinary], [sprint], correction.RemediationTaskIds!.ToHashSet()).Select(t => t.Id));
     }
 }

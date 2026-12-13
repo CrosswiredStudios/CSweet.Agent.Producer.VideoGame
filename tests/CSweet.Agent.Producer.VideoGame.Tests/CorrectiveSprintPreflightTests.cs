@@ -17,8 +17,8 @@ public sealed class CorrectiveSprintPreflightTests
         var project = Guid.NewGuid();
         var board = new WorkBoardSummary(Guid.NewGuid(), "Board", "", false, false, 1, [])
             { ManagerOrganizationUserId = manager, TeamId = team, WorkstreamId = project };
-        var sprint = new WorkSprint(Guid.NewGuid(), board.Id, "Repair", "", "Planned", null, null,
-            null, null, 8, 2, 0, 8, 0, 3) { Sequence = 2 };
+        var sprint = new WorkSprint(Guid.NewGuid(), board.Id, "Original", "", "AwaitingAcceptance", null, null,
+            now, null, 8, 3, 1, 8, 0, 3) { Sequence = 1 };
         var planId = Guid.NewGuid();
         WorkItem Repair(int points) => JsonSerializer.Deserialize<WorkItem>("{}")! with {
             Id = Guid.NewGuid(), Title = "Repair", SprintId = sprint.Id, Status = "Ready",
@@ -27,7 +27,8 @@ public sealed class CorrectiveSprintPreflightTests
         };
         var code = Repair(3);
         var report = Repair(5);
-        var detail = new WorkBoardDetail(board, [], [code, report]);
+        var prior = Repair(2) with { Status = "Completed", Delivery = null };
+        var detail = new WorkBoardDetail(board, [], [code, report, prior]);
         WorkDeliveryScopeSnapshot Scope(string scope, Guid item) => new(scope, Guid.NewGuid(), board.Id, 1, [item], new([], []), [])
             { ChildDeliveryDigests = new Dictionary<Guid, string> { [item] = new string('d', 64) } };
         var active = new WorkDeliveryPlanResponse(planId, project, "Repair", manager, "Active", 1, 1,
@@ -52,14 +53,14 @@ public sealed class CorrectiveSprintPreflightTests
         var policy = WorkflowStaffingTests.Policy() with { Stages = [.. WorkflowStaffingTests.Policy().Stages,
             new("task-integration", "Integration", "PlatformAction", null, "", "{}", "{}", 60, 1, new())] };
         var portfolio = new ProducerOperatingState { PlanningCycles = new Dictionary<Guid, ProducerPlanningCycleState> { [project] = cycle } };
-        var receipt = new SpecialistAgent.SprintPreparation(SpecialistAgent.PreparedScope(detail.Items, roster.Revision), "ready");
+        var receipt = new SpecialistAgent.SprintPreparation(SpecialistAgent.PreparedScope([code, report], roster.Revision), "ready");
         AgentOperatingStateResponse State(string key, object payload) => new(Guid.NewGuid(), key, "test", 1, "Active",
             new Dictionary<string, string>(), [], "", [], Guid.Empty, JsonSerializer.SerializeToElement(payload), 1, now, now);
         var card = new PersonalTodoItem(Guid.NewGuid(), Guid.NewGuid(), manager, manager, "Gabriel", "Preflight sprint", "",
             PersonalTodoStatuses.Ready, "High", 0, 1, null, null, null, [], null, null, now, now)
         {
             CorrelationId = $"producer-readiness:{sprint.Id:N}:1",
-            WorkContext = new(WorkstreamId: project, TeamId: team, BoardId: board.Id, SprintId: sprint.Id)
+            WorkContext = new(WorkstreamId: project, TeamId: team, BoardId: board.Id, SprintId: sprint.Id, WorkItemId: code.Id)
         };
         var identity = new AgentIdentity(manager.ToString(), "Producer", null, "game-producer", null, [], null, null, null);
         var wake = new PersonalTodoAvailableEvent(manager, card.BoardId, card.Id);

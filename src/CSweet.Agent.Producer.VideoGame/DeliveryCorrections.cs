@@ -24,6 +24,7 @@ public sealed partial class SpecialistAgent
     {
         try
         {
+            if (await ResumeAssignedRepairAsync(project, context, token)) return;
             await DeliveryCorrectionCoordinator.ReconcileProjectAsync(project, context,
                 () => CreateDelegationChatClient(context, null, "delivery-correction-source"),
                 (request,ct)=>PrepareCorrectiveWorkAsync(request,context,ct),token);
@@ -35,6 +36,45 @@ public sealed partial class SpecialistAgent
         }
     }
 
+    // A paused ancestor must not starve the actionable leaf of a retained
+    // correction chain. Reuse the manager's exact binding after an upgrade.
+    private static async Task<bool> ResumeAssignedRepairAsync(Guid project, AgentRuntimeContext context, CancellationToken ct)
+    {
+        if (!Guid.TryParse(context.Identity?.EmployeeId, out var manager)) return false;
+        var plans = (await ReadProjectDeliveryHistoryAsync(project, context, ct))
+            .Where(p => p.ManagerOrganizationUserId == manager && p.WorkstreamId == project).ToDictionary(p => p.Id);
+        var pending = plans.Values.Where(p => p.Status is "Active" or "Paused")
+            .SelectMany(p => p.Corrections.Where(c => c.Status != "Completed" && c.OwnerOrganizationUserId == manager)
+                .Select(c => (Parent: p, Correction: c))).ToArray();
+        if (pending.Any(x => x.Correction.FollowUpPlanId is null)) return false;
+        foreach (var (parent, correction) in pending)
+        {
+            if (!plans.TryGetValue(correction.FollowUpPlanId!.Value, out var next) ||
+                correction.RemediationTaskIds is not { Count: > 0 } tasks) continue;
+            var work = context.Platform.Work;
+            if (next.Status == "Completed" || next.Status == "Cancelled" && next.Corrections.Any(c => c.Status == "Completed"))
+            {
+                await work.CoordinateDeliveryCorrectionAsync(new(parent.Id, correction.Id, correction.Revision,
+                    $"correction-finish:{correction.Id:N}:{correction.Revision}"), ct);
+                return true;
+            }
+            if (next.Status is not ("Draft" or "Active")) continue;
+            if (next.Status == "Draft")
+            {
+                if (correction.Status != "Assigned")
+                    await work.CoordinateDeliveryCorrectionAsync(new(parent.Id, correction.Id, correction.Revision,
+                        $"correction-confirm:{correction.Id:N}:{correction.Revision}", correction.SourceItemId, next.Id, tasks)
+                        { SourceItemIds = correction.SourceItemIds }, ct);
+                next = await work.ControlDeliveryPlanAsync(new(next.Id, next.Revision, "activate",
+                    $"correction-activate:{correction.Id:N}:{next.Revision}"), ct);
+            }
+            if (next.Status == "Active")
+                await PrepareCorrectiveWorkAsync(new(project, correction.BoardId, correction.Id, next.Id, tasks), context, ct);
+            return true;
+        }
+        return false;
+    }
+
     private static async Task PrepareCorrectiveWorkAsync(WorkCorrectionPreparation request,AgentRuntimeContext context,CancellationToken ct)
     {
         var board=await context.Platform.Work.ReadBoardAsync(request.BoardId,ct);
@@ -43,7 +83,7 @@ public sealed partial class SpecialistAgent
                 throw new UnauthorizedAccessException("Corrective refinement needs the current accountable manager.");
             await EnsureCommitmentAsync("producer-corrective-planning:"+request.CorrectionId.ToString("N"),"Refine retained corrective work",
                 "Retained correction "+request.CorrectionId+" needs a manager-authored source/workflow decision: "+reason+
-                " Preserve findings and approved criteria. Declare the appropriate source bindings and successor workflow, then retry correction preparation. No original sprint is reopened.",
+                " Preserve findings and approved criteria. Declare the appropriate source bindings and return repairs to the sprint awaiting acceptance.",
                 WorkPriorities.High,new(WorkstreamId:request.WorkstreamId,TeamId:board.Board.TeamId,BoardId:request.BoardId,SourceFingerprint:request.CorrectionId.ToString("D")),context,ct);
             return;
         }
@@ -58,9 +98,9 @@ public sealed partial class SpecialistAgent
             IsSprintCandidate(t, sprints, ids)).OrderBy(t => t.Id).FirstOrDefault();
         if (pending is null) return; // No new estimation while the linked sprint executes or awaits review.
         var correlation = CorrectionEstimationCorrelation(request.BoardId, cycle.ReconciledDigest,
-            PlanningSprintSequence(sprints), request.CorrectionId);
+            sprints.SingleOrDefault(s => s.Status == "AwaitingAcceptance")?.Sequence ?? PlanningSprintSequence(sprints), request.CorrectionId);
         await EnsureCommitmentAsync(correlation,
-            "Prepare retained corrective work","Estimate the authorized repair, assess current staffing and capacity, then choose a coherent sprint scope. Keep existing successful history.",
+            "Prepare retained corrective work","Estimate the assigned repairs and verify staffing before returning them to the sprint awaiting acceptance.",
             WorkPriorities.High,new(WorkstreamId:request.WorkstreamId,TeamId:team,BoardId:request.BoardId,WorkItemId:pending.Id,SourceFingerprint:cycle.ReconciledDigest),context,ct);
     }
 
@@ -97,7 +137,7 @@ public sealed partial class SpecialistAgent
         while (remaining.Count > 0)
         {
             var links = remaining.Where(p => p.Status == "Paused")
-                .SelectMany(p => p.Corrections.Where(c => c.Status == "Assigned" && c.FollowUpPlanId == current.Id)
+                .SelectMany(p => p.Corrections.Where(c => (c.Status == "Assigned" || current.Status == "Paused" && c.Status == "NeedsPlanning") && c.FollowUpPlanId == current.Id)
                     .Select(c => (Parent: p, Correction: c))).ToArray();
             if (links.Length != 1) return false;
             var (parent, correction) = links[0];
@@ -111,7 +151,8 @@ public sealed partial class SpecialistAgent
                     t.Delivery?.DeliveryPlanId == current.Id && t.Status != "Cancelled").Select(t => t.Id))) return false;
             if (current.Status == "Active" && sprintId.HasValue)
             {
-                var selected = detail.Items.Where(t => t.SprintId == sprintId && t.ExecutionMode == WorkItemExecutionModes.Executable).ToArray();
+                var selected = detail.Items.Where(t => t.SprintId == sprintId && t.ExecutionMode == WorkItemExecutionModes.Executable &&
+                    t.Status is not ("Completed" or "Cancelled")).ToArray();
                 if (selected.Length == 0 || selected.Any(t => !ids.Contains(t.Id))) return false;
             }
             remaining.Remove(parent);
