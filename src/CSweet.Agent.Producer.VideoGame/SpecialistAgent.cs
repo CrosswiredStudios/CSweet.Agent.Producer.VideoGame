@@ -1226,7 +1226,7 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase
             return PersonalTodoResult.Blocked("The estimation commitment is missing authoritative workstream, team, board, or planning-digest context.");
 
         var planningSprints = await context.Platform.Work.ListSprintsAsync(boardId, cancellationToken);
-        if (planningSprints.Any(x => x.Status == "Active"))
+        if (planningSprints.Any(x => x.Status == "Active" || x.Status == "AwaitingAcceptance" && !source.WorkItemId.HasValue))
             return PersonalTodoResult.WaitingUntil(DateTimeOffset.UtcNow.Add(CoordinationReviewDelay),
                 "Waiting for the active sprint to finish before preparing its successor.");
         var sequence = PlanningSprintSequence(planningSprints);
@@ -1241,10 +1241,15 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase
             return PersonalTodoResult.RetryLater("The candidate planning evidence changed.");
         await BindAvailableWorkAsync(boardId, roster, workstream.ProfileDefinitionDigest ?? string.Empty, context, cancellationToken);
         var board = await context.Platform.Work.ReadBoardAsync(boardId, cancellationToken);
-        IReadOnlySet<Guid> authorizedCorrections=source.WorkItemId.HasValue
-            ? await ReadAuthorizedCorrectiveItemsAsync(workstreamId,context,cancellationToken) : new HashSet<Guid>();
+        IReadOnlySet<Guid> authorizedCorrections = source.WorkItemId is Guid anchor
+            ? await ReadAuthorizedCorrectiveItemsAsync(workstreamId, boardId, anchor, context, cancellationToken) : new HashSet<Guid>();
+        if (source.WorkItemId.HasValue && authorizedCorrections.Count == 0)
+            return PersonalTodoResult.Completed("No active correction still owns this preparation request.");
         var plannedSprint = PlannedSprint(planningSprints);
         var pendingCandidates = PendingSprintCandidates(board.Items, planningSprints, authorizedCorrections);
+        if (authorizedCorrections.Count > 0 && plannedSprint is not null && board.Items.Any(t => t.SprintId == plannedSprint.Id &&
+            t.ExecutionMode == WorkItemExecutionModes.Executable && !authorizedCorrections.Contains(t.Id)))
+            return PersonalTodoResult.Blocked("The planned sprint already contains other work. Its manager must reconcile that scope before corrective scheduling.");
         currentCycle = await ReadScopedPlanningGatesAsync(currentCycle, planningState.Payload, board, context, cancellationToken);
         var candidates = pendingCandidates.Where(x =>
                 CanPrepareWithPlanningDecisions(x, currentCycle))
@@ -1424,7 +1429,7 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase
         foreach (var candidate in candidates)
         {
             // A new Story delivery plan binds all its task authors and reviewers. Look-ahead Stories are outside this decision.
-            var scope = currentCycle.AdaptivePlanning && candidate.ParentItemId.HasValue
+            var scope = currentCycle.AdaptivePlanning && authorizedCorrections.Count == 0 && candidate.ParentItemId.HasValue
                 ? board.Items.Where(t => t.ParentItemId == candidate.ParentItemId && t.ExecutionMode == WorkItemExecutionModes.Executable &&
                     t.Status is not ("Completed" or "Done" or "Cancelled")).ToArray() : [candidate];
             var unknown = scope.Where(t => PrimaryExecutionAssignment(t)?.Requirements is null &&
