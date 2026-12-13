@@ -81,6 +81,45 @@ public sealed partial class SpecialistAgent
             PersonalTodoResult.Blocked("Gabriel owns corrective refinement for "+id+": "+current.WaitingReason);
     }
 
+    internal static bool HasBoundCorrectiveScope(WorkBoardDetail detail, IReadOnlyList<WorkDeliveryPlanResponse> pending,
+        Guid? sprintId)
+    {
+        var board = detail.Board;
+        if (board.WorkstreamId is not Guid project || board.ManagerOrganizationUserId is not Guid manager ||
+            pending.Count < 2 || pending.Any(p => p.WorkstreamId != project || p.ManagerOrganizationUserId != manager) ||
+            pending.Count(p => p.Status == "Active") != 1) return false;
+
+        // Follow explicit links backwards. Every other pending plan must be a rejected
+        // ancestor of the active repair. A draft, fork or unrelated plan remains ambiguous.
+        var current = pending.Single(p => p.Status == "Active");
+        var remaining = pending.Where(p => p.Id != current.Id).ToList();
+        if (remaining.Count != pending.Count - 1) return false;
+        while (remaining.Count > 0)
+        {
+            var links = remaining.Where(p => p.Status == "Paused")
+                .SelectMany(p => p.Corrections.Where(c => c.Status == "Assigned" && c.FollowUpPlanId == current.Id)
+                    .Select(c => (Parent: p, Correction: c))).ToArray();
+            if (links.Length != 1) return false;
+            var (parent, correction) = links[0];
+            if (correction.BoardId != board.Id || correction.OwnerOrganizationUserId != manager ||
+                !parent.Executions.Any(e => e.Id == correction.ExecutionId && e.BoardId == board.Id && e.Status == "Blocked") ||
+                correction.RemediationTaskIds is not { Count: > 0 } repairs) return false;
+
+            var ids = repairs.ToHashSet();
+            if (!ids.SetEquals(current.Scopes.Where(s => s.BoardId == board.Id).SelectMany(s => s.ChildDeliveryDigests.Keys)) ||
+                !ids.SetEquals(detail.Items.Where(t => t.ExecutionMode == WorkItemExecutionModes.Executable &&
+                    t.Delivery?.DeliveryPlanId == current.Id && t.Status != "Cancelled").Select(t => t.Id))) return false;
+            if (current.Status == "Active" && sprintId.HasValue)
+            {
+                var selected = detail.Items.Where(t => t.SprintId == sprintId && t.ExecutionMode == WorkItemExecutionModes.Executable).ToArray();
+                if (selected.Length == 0 || selected.Any(t => !ids.Contains(t.Id))) return false;
+            }
+            remaining.Remove(parent);
+            current = parent;
+        }
+        return true;
+    }
+
     private static async Task<IReadOnlySet<Guid>> ReadAuthorizedCorrectiveItemsAsync(Guid project, Guid board, Guid anchor,
         AgentRuntimeContext context,CancellationToken ct)
     {

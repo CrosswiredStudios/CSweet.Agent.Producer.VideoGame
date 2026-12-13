@@ -1,6 +1,6 @@
-# Producer 6.24.22
+# Producer 6.24.23
 
-Gabriel preserves the assigned corrective plan across restarts and prepares only its linked repairs while the earlier sprint awaits acceptance. [Release notes](releases/6.24.22.md)
+Gabriel recognizes the link between a paused review and its assigned repair plan during staffing and sprint preflight. [Release notes](releases/6.24.23.md)
 
 Gabriel checks a submitted verification record against the exact ticket revision and separates this evidence from the original planning documents. [Release notes](releases/6.24.21.md)
 

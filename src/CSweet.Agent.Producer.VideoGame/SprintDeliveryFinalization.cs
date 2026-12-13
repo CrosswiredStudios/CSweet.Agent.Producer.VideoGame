@@ -19,7 +19,7 @@ public sealed partial class SpecialistAgent
             var roster = await ReadManagerTeamAsync(staffingTeam, context, cancellationToken);
             var project = await context.Platform.ReadWorkstreamAsync(new(staffingProject), cancellationToken);
             if (roster is null) return "Sprint staffing requires the current approved team.";
-            var gaps = await StaffWorkflowAsync(board.Board, roster, project.ProfileDefinitionDigest ?? "", context, cancellationToken);
+            var gaps = await StaffWorkflowAsync(board.Board, roster, project.ProfileDefinitionDigest ?? "", context, cancellationToken, sprintId);
             if (gaps is not null) return gaps;
             board = await context.Platform.Work.ReadBoardAsync(boardId, cancellationToken);
         }
