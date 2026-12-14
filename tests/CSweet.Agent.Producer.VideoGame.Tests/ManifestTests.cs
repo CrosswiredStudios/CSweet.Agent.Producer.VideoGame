@@ -34,7 +34,7 @@ public sealed class ManifestTests
         Assert.IsAssignableFrom<CSweetManagerAgentBase>(agent);
         Assert.Equal(AgentBaseTypes.Manager, manifest.RolePolicy!.BaseType);
 
-        foreach (var name in new[] { "work.item.read", "work.item.comment", "work.orchestration.cancel", "work.sprint.carryover" })
+        foreach (var name in new[] { "work.item.read", "work.item.comment", "work.orchestration.cancel", "work.orchestration.replan.v1", "work.sprint.carryover" })
             Assert.Contains(manifest.Requires, x => x.Name == name && x.Scope == "team");
         Assert.Empty(manifest.WorkstreamProfiles.Provides);
         Assert.Equal(agent.AgentId, manifest.Id);

@@ -228,12 +228,12 @@ public sealed partial class SpecialistAgent
         }).Where(role => role is not null).Select(role => role!).ToArray();
 
     internal static async Task BindAvailableWorkAsync(Guid boardId, AgentTeamContext roster, string profileDigest,
-        AgentRuntimeContext context, CancellationToken token)
+        AgentRuntimeContext context, CancellationToken token, IReadOnlySet<Guid>? inputs = null)
     {
         var board = await context.Platform.Work.ReadBoardAsync(boardId, token);
         var planned = (await context.Platform.Work.ListSprintsAsync(boardId, token)).Where(x => x.Status == "Planned").Select(x => x.Id).ToHashSet();
         foreach (var item in board.Items.Where(x => x.ExecutionMode == WorkItemExecutionModes.Executable &&
-                     (x.SprintId is null || planned.Contains(x.SprintId.Value)) && x.ProposalProvenance is not null && x.Planning is not null &&
+                     (inputs == null || inputs.Contains(x.Id)) && (x.SprintId is null || planned.Contains(x.SprintId.Value)) && x.ProposalProvenance is not null && x.Planning is not null &&
                      x.Delivery?.DeliveryPlanId is null && x.Status is not ("Done" or "Completed" or "Cancelled")))
         {
             var assignments = RefreshAssignments(item, roster, profileDigest);

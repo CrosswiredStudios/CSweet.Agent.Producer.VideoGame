@@ -1228,10 +1228,13 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase
                 workstreamId, handoff.RevisionDigest, roster.LeadDisplayName));
     }
 
+    private sealed record ActivePreparation(Guid Sprint, IReadOnlySet<Guid> Inputs, Func<Task<PersonalTodoResult>> Continue);
+
     private async Task<PersonalTodoResult> ReconcileEstimatesAndQaReadinessAsync(
         PersonalTodoItem item,
         AgentRuntimeContext context,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        ActivePreparation? preparation = null)
     {
         var source = item.WorkContext;
         if (source?.WorkstreamId is not { } workstreamId || source.TeamId is not { } teamId ||
@@ -1239,12 +1242,14 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase
             return PersonalTodoResult.Blocked("The estimation commitment is missing authoritative workstream, team, board, or planning-digest context.");
 
         var planningSprints = await context.Platform.Work.ListSprintsAsync(boardId, cancellationToken);
-        if (planningSprints.Any(x => x.Status == "Active" || x.Status == "AwaitingAcceptance" && !source.WorkItemId.HasValue))
+        if (preparation != null && !planningSprints.Any(x => x.Id == preparation.Sprint && x.Status == "Active"))
+            return PersonalTodoResult.Blocked("The original sprint is no longer active. Reassess the input request.");
+        if (preparation == null && planningSprints.Any(x => x.Status == "Active" || x.Status == "AwaitingAcceptance" && !source.WorkItemId.HasValue))
             return PersonalTodoResult.WaitingUntil(DateTimeOffset.UtcNow.Add(CoordinationReviewDelay),
                 "Waiting for the active sprint to finish before preparing its successor.");
         var repairSprint = source.WorkItemId.HasValue
             ? planningSprints.SingleOrDefault(s => s.Status == "AwaitingAcceptance") : null;
-        var sequence = repairSprint?.Sequence ?? PlanningSprintSequence(planningSprints);
+        var sequence = planningSprints.SingleOrDefault(s => s.Id == preparation?.Sprint)?.Sequence ?? repairSprint?.Sequence ?? PlanningSprintSequence(planningSprints);
 
         var roster = await ReadManagerTeamAsync(teamId, context, cancellationToken, workstreamId);
         if (roster is null)
@@ -1254,14 +1259,19 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase
         if (planningState?.Payload.PlanningCycles.TryGetValue(workstreamId, out var currentCycle) != true ||
             currentCycle is null || currentCycle.ReconciledDigest != source.SourceFingerprint)
             return PersonalTodoResult.RetryLater("The candidate planning evidence changed.");
-        await BindAvailableWorkAsync(boardId, roster, workstream.ProfileDefinitionDigest ?? string.Empty, context, cancellationToken);
+        await BindAvailableWorkAsync(boardId, roster, workstream.ProfileDefinitionDigest ?? string.Empty, context, cancellationToken, preparation?.Inputs);
         var board = await context.Platform.Work.ReadBoardAsync(boardId, cancellationToken);
         IReadOnlySet<Guid> authorizedCorrections = source.WorkItemId is Guid anchor
             ? await ReadAuthorizedCorrectiveItemsAsync(workstreamId, boardId, anchor, context, cancellationToken) : new HashSet<Guid>();
         if (source.WorkItemId.HasValue && authorizedCorrections.Count == 0)
             return PersonalTodoResult.Completed("No active correction still owns this preparation request.");
-        var plannedSprint = repairSprint ?? PlannedSprint(planningSprints);
-        var pendingCandidates = PendingSprintCandidates(board.Items, planningSprints, authorizedCorrections);
+        var plannedSprint = preparation == null ? repairSprint ?? PlannedSprint(planningSprints) : null;
+        IReadOnlyList<WorkItem> pendingCandidates = preparation == null
+            ? PendingSprintCandidates(board.Items, planningSprints, authorizedCorrections)
+            : board.Items.Where(t => preparation.Inputs.Contains(t.Id) && t.SprintId == null &&
+                IsSprintCandidate(t, planningSprints)).ToArray();
+        if (preparation != null && pendingCandidates.Count != preparation.Inputs.Count)
+            return PersonalTodoResult.Blocked("Reconcile prerequisite ownership and scope before preparing it.");
         var holds = await InputHoldsAsync(board, planningSprints, context, cancellationToken);
         if (holds.Problem != null) return PersonalTodoResult.Blocked(holds.Problem);
         pendingCandidates = pendingCandidates.Where(t => !holds.Items.Contains(t.Id)).ToArray();
@@ -1545,6 +1555,37 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase
             return PersonalTodoResult.Blocked("The pinned profile does not expose a Ready column.");
 
         var sprints = await context.Platform.Work.ListSprintsAsync(boardId, cancellationToken);
+        async Task<PersonalTodoResult?> MarkReadyAsync()
+        {
+            foreach (var candidate in selectedCandidates)
+            {
+                var current = (await context.Platform.Work.ReadBoardAsync(boardId, cancellationToken)).Items.Single(x => x.Id == candidate.Id);
+                if (current.PlanningRevision != candidate.PlanningRevision || current.EstimateProvenance?.SourceDigest != candidate.EstimateProvenance?.SourceDigest)
+                    return PersonalTodoResult.WaitingUntil(DateTimeOffset.UtcNow.Add(CoordinationReviewDelay), "Candidate planning changed before commitment.");
+                if (current.ColumnId != readyColumn.Id)
+                    current = await context.Platform.Work.MoveItemAsync(new MoveWorkItemRequest(boardId, current.Id,
+                        readyColumn.Id, current.Revision, $"producer-ready:{current.Id:N}:{readinessDigest}"), cancellationToken);
+                if (qaSession is not null && reviewScope.Any(t => t.Id == current.Id))
+                {
+                    _ = await context.Platform.Work.CommentAsync(new CommentOnWorkItemRequest(boardId, current.Id,
+                        "QA approved this planning revision for sprint readiness.",
+                        $"producer-ready-evidence:{current.Id:N}:{readinessDigest}")
+                    {
+                        Kind = "qa-sprint-readiness", CoordinationSessionId = qaSession.Id, ArtifactDigest = readinessDigest
+                    }, cancellationToken);
+                }
+            }
+            return null;
+        }
+
+        if (preparation != null)
+        {
+            if (!sprints.Any(s => s.Id == preparation.Sprint && s.Status == "Active") ||
+                !preparation.Inputs.SetEquals(selectedCandidates.Select(t => t.Id)))
+                return PersonalTodoResult.Blocked("Complete planning, estimates and staffing for all active sprint prerequisites.");
+            // Membership and dependency changes belong exclusively to the atomic replan.
+            return await MarkReadyAsync() ?? await preparation.Continue();
+        }
         var retained = sprints.SingleOrDefault(s => s.Status == "AwaitingAcceptance");
         if (sprints.Any(x => x.Status == "Active") || retained?.Id != repairSprint?.Id ||
             (retained?.Sequence ?? PlanningSprintSequence(sprints)) != sequence)
@@ -1563,24 +1604,7 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase
             return PersonalTodoResult.RetryLater("Sprint creation returned a historical or conflicting sprint; no candidate scope was changed.");
         if (retained is null && sprint.CapacityPoints > 0 && selectedCandidates.Sum(t => t.EstimatePoints) > sprint.CapacityPoints)
             return PersonalTodoResult.RetryLater("Sprint capacity changed before commitment.");
-        foreach (var candidate in selectedCandidates)
-        {
-            var current = (await context.Platform.Work.ReadBoardAsync(boardId, cancellationToken)).Items.Single(x => x.Id == candidate.Id);
-            if (current.PlanningRevision != candidate.PlanningRevision || current.EstimateProvenance?.SourceDigest != candidate.EstimateProvenance?.SourceDigest)
-                return PersonalTodoResult.WaitingUntil(DateTimeOffset.UtcNow.Add(CoordinationReviewDelay), "Candidate planning changed before commitment.");
-            if (current.ColumnId != readyColumn.Id)
-                current = await context.Platform.Work.MoveItemAsync(new MoveWorkItemRequest(boardId, current.Id,
-                    readyColumn.Id, current.Revision, $"producer-ready:{current.Id:N}:{readinessDigest}"), cancellationToken);
-            if (qaSession is not null && reviewScope.Any(t => t.Id == current.Id))
-            {
-                _ = await context.Platform.Work.CommentAsync(new CommentOnWorkItemRequest(boardId, current.Id,
-                    "QA approved this planning revision for sprint readiness.",
-                    $"producer-ready-evidence:{current.Id:N}:{readinessDigest}")
-                {
-                    Kind = "qa-sprint-readiness", CoordinationSessionId = qaSession.Id, ArtifactDigest = readinessDigest
-                }, cancellationToken);
-            }
-        }
+        if (await MarkReadyAsync() is { } problem) return problem;
 
         // Tentative draft tickets that cannot be committed return to the unscheduled backlog.
         foreach (var deferred in board.Items.Where(x => retained is null && x.SprintId == sprint.Id && !selectedCandidates.Any(s => s.Id == x.Id)))
