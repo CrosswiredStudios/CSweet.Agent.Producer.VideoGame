@@ -20,7 +20,7 @@
   },
   "id": "com.csweet.video-game-producer",
   "name": "Gabriel Reyes",
-  "version": "6.25.0",
+  "version": "6.26.0",
   "publisher": {
     "id": "com.csweet",
     "name": "C-Sweet"
@@ -582,7 +582,7 @@
     {
       "name": "work.orchestration.cancel",
       "scope": "team",
-      "purpose": "Cancel an incompatible execution only after validating a scope-preserving role correction; retain its history and replan unfinished work."
+      "purpose": "Cancel an incompatible execution only after validating a scope-preserving role or dependency correction; retain its history and replan unfinished work."
     },
     {
       "name": "work.orchestration.retry",

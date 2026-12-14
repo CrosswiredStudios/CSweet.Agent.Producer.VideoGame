@@ -8,7 +8,7 @@ namespace CSweet.Agent.Producer.VideoGame;
 
 public sealed partial class SpecialistAgent
 {
-    private async Task<bool> RetryCorrectableDeliveryFailuresAsync(WorkBoardSummary board, AgentRuntimeContext context, CancellationToken token, Guid? stoppedStage = null)
+    private async Task<bool> RetryCorrectableDeliveryFailuresAsync(WorkBoardSummary board, AgentRuntimeContext context, CancellationToken token, Guid? stoppedStage = null, Guid? discussionItem = null)
     {
         if (!Guid.TryParse(context.Identity?.EmployeeId, out var self) || board.ManagerOrganizationUserId != self) return false;
         var resumed = false;
@@ -19,7 +19,7 @@ public sealed partial class SpecialistAgent
             // A duplicate wake after a successful retry is already satisfied.
             if (stoppedStage.HasValue && execution.Items.SelectMany(x => x.Stages)
                 .Any(s => s.Id == stoppedStage && s.Status is not ("Blocked" or "Failed"))) return true;
-            foreach (var item in execution.Items.Where(x => x.Status == "Blocked"))
+            foreach (var item in execution.Items.Where(x => x.Status == "Blocked" && (discussionItem == null || x.WorkItemId == discussionItem)))
             {
                 var stage = item.Stages.SingleOrDefault(x => x.StageKey == item.CurrentStageKey && x.Traversal == item.Traversal);
                 if (stage is null || (stoppedStage.HasValue && stage.Id != stoppedStage)) continue;
@@ -27,6 +27,12 @@ public sealed partial class SpecialistAgent
                 if (request is null && stage.LatestOutcome?.Diagnostics?.Contains(TicketConversations.Discussion.Waiting) == true)
                 {
                     var comments = await TicketConversations.Discussion.ReadAsync(board.Id, item.WorkItemId, context, token);
+                    if (Clarification(board.Id, item, stage, comments) is { } discussion)
+                    {
+                        await QueueInputReviewAsync(board, execution, item, stage, discussion.Reply, context, token);
+                        if (stoppedStage.HasValue || discussionItem.HasValue) return true;
+                        continue;
+                    }
                     request = AnsweredDiscussionRetry(board.Id, execution.Id, item.WorkItemId, stage, comments);
                     if (request is null && ReplacementDiscussionEscalation(board.Id, item, stage, comments) is not null)
                         request = IntegratedScaffoldRetry(await context.Platform.Work.ReadBoardAsync(board.Id, token),
@@ -150,8 +156,11 @@ public sealed partial class SpecialistAgent
                 }
                 (string Key, string Content)? revisionEscalation = null;
                 if (stage?.LatestOutcome?.Diagnostics?.Contains(TicketConversations.Discussion.Waiting) == true)
-                    revisionEscalation = ReplacementDiscussionEscalation(board.Id, item, stage,
-                        await TicketConversations.Discussion.ReadAsync(board.Id, item.WorkItemId, context, token));
+                {
+                    var comments = await TicketConversations.Discussion.ReadAsync(board.Id, item.WorkItemId, context, token);
+                    if (Clarification(board.Id, item, stage, comments) is not null) continue;
+                    revisionEscalation = ReplacementDiscussionEscalation(board.Id, item, stage, comments);
+                }
                 if ((revisionEscalation ?? DecisionEscalation(item, stage) ?? AgentDefectEscalation(item, stage) ?? DispatchBlockerEscalation(item, stage) ??
                         UnhandledBlockerEscalation(board.Id, execution.Id, item, stage, DateTimeOffset.UtcNow)) is not { } escalation) continue;
                 try

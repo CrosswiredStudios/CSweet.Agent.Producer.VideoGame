@@ -230,6 +230,8 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase
             return await ReconcilePendingScopeAmendmentAsync(item, context, cancellationToken);
         if (item.CorrelationId?.StartsWith(WorkflowRecoveryPrefix, StringComparison.Ordinal) == true)
             return await ReconcileWorkflowRecoveryAsync(item, context, cancellationToken);
+        if (item.CorrelationId?.StartsWith(InputReviewPrefix, StringComparison.Ordinal) == true)
+            return await ReconcileInputReviewAsync(item, context, cancellationToken);
         if (item.CorrelationId?.StartsWith(SprintRecoveryPrefix, StringComparison.Ordinal) == true)
             return await ReconcileSprintRecoveryAsync(item, context, cancellationToken);
         if (item.CorrelationId?.StartsWith(ManagerDeliveryPrefix, StringComparison.Ordinal) == true)
@@ -568,6 +570,10 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase
         if (message.EventType == TicketConversations.Discussion.Changed)
         {
             await TicketConversations.Discussion.HandleAsync(message, context, ct => DiscussionClientAsync(context, ct), cancellationToken);
+            if (message.Data.Deserialize<TicketConversations.Discussion.Hint>(JsonSerializerOptions.Web) is { RequiresResponse: false } hint &&
+                (await context.Platform.Work.ListBoardsAsync(cancellationToken: cancellationToken)).SingleOrDefault(b =>
+                    b.Id == hint.BoardId && !b.IsArchived && b.ManagerOrganizationUserId.ToString() == context.Identity?.EmployeeId) is { } managed &&
+                await RetryCorrectableDeliveryFailuresAsync(managed, context, cancellationToken, discussionItem: hint.ItemId)) return;
             await HandleAttentionReviewAsync(new AgentAttentionReviewContext(message.EventId, message.OccurredAt,
                 message.OccurredAt.AddMinutes(5), message.EventType), context, cancellationToken);
             return;
@@ -672,13 +678,20 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase
         ProgressiveContinuation? progressiveContinuation = null,
         bool scopeAmendmentReady = false,
         DateTimeOffset? dependencyChangedAt = null,
-        bool resourceDependencyChanged = false)
+        bool resourceDependencyChanged = false,
+        bool inputBoundaryReady = false)
     {
         var directory = await context.Platform.PersonalTodo.ListAsync(cancellationToken);
         var existing = directory.Boards.SelectMany(x => x.Items).FirstOrDefault(x =>
             x.ArchivedAt is null && string.Equals(x.CorrelationId, correlationId, StringComparison.Ordinal));
         if (existing is not null)
         {
+            if (correlationId.StartsWith(InputReviewPrefix, StringComparison.Ordinal))
+            {
+                if (!inputBoundaryReady || existing.Status != PersonalTodoStatuses.Running ||
+                    existing.Wait?.Reason != AwaitingInputBoundary || existing.WorkContext != workContext) return existing;
+                resourceDependencyChanged = true;
+            }
             var prerequisiteCleared = progressiveContinuation is { Fingerprint: not null, PrerequisiteCompleted: true };
             var acceptanceCleared = progressiveContinuation?.Fingerprint is not null &&
                 existing.Status == PersonalTodoStatuses.Running && existing.Wait is { } acceptanceWait &&
@@ -1249,6 +1262,9 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase
             return PersonalTodoResult.Completed("No active correction still owns this preparation request.");
         var plannedSprint = repairSprint ?? PlannedSprint(planningSprints);
         var pendingCandidates = PendingSprintCandidates(board.Items, planningSprints, authorizedCorrections);
+        var holds = await InputHoldsAsync(board, planningSprints, context, cancellationToken);
+        if (holds.Problem != null) return PersonalTodoResult.Blocked(holds.Problem);
+        pendingCandidates = pendingCandidates.Where(t => !holds.Items.Contains(t.Id)).ToArray();
         if (repairSprint is null && authorizedCorrections.Count > 0 && plannedSprint is not null && board.Items.Any(t => t.SprintId == plannedSprint.Id &&
             t.ExecutionMode == WorkItemExecutionModes.Executable && !authorizedCorrections.Contains(t.Id)))
             return PersonalTodoResult.Blocked("The planned sprint already contains other work. Its manager must reconcile that scope before corrective scheduling.");
@@ -1458,7 +1474,7 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase
             schedulable.Add(candidate);
         }
         var eligible = EligibleCandidateScope(schedulable, board.Items);
-        var selectedCandidates = SelectDependencyOrderedScope(eligible);
+        var selectedCandidates = SelectDependencyOrderedScope(eligible, repairSprint is null ? plannedSprint?.CapacityPoints : null);
         if (selectedCandidates.Count == 0)
         {
             if (gaps.Count == 0 && unspecified.Count > 0)
@@ -1545,6 +1561,8 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase
                 SprintCreationKey(boardId, planningDigest, sequence)) { Sequence = sequence }, cancellationToken);
         if ((retained is null && sprint.Status != "Planned") || sprint.Sequence is { } returnedSequence && returnedSequence != sequence)
             return PersonalTodoResult.RetryLater("Sprint creation returned a historical or conflicting sprint; no candidate scope was changed.");
+        if (retained is null && sprint.CapacityPoints > 0 && selectedCandidates.Sum(t => t.EstimatePoints) > sprint.CapacityPoints)
+            return PersonalTodoResult.RetryLater("Sprint capacity changed before commitment.");
         foreach (var candidate in selectedCandidates)
         {
             var current = (await context.Platform.Work.ReadBoardAsync(boardId, cancellationToken)).Items.Single(x => x.Id == candidate.Id);
@@ -1586,7 +1604,7 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase
         }
         // The board's numeric field records the prepared scope. An AI owner's workload never limits selection.
         var plannedPoints = selectedCandidates.Sum(t => t.EstimatePoints!.Value);
-        if (retained is null && sprint.CapacityPoints != plannedPoints)
+        if (retained is null && !(sprint.CapacityPoints > 0))
             sprint = await context.Platform.Work.SetSprintCapacityAsync(new SetWorkSprintCapacityRequest(boardId,
                 sprint.Id, plannedPoints, sprint.Revision, $"producer-capacity:{sprint.Id:N}:{readinessDigest}"), cancellationToken);
         _ = await EnsureCommitmentAsync(
@@ -1606,8 +1624,8 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase
     {
         if (item.WorkContext?.BoardId is not { } boardId || item.WorkContext.SprintId is not { } sprintId)
             return PersonalTodoResult.Blocked("The sprint-readiness commitment is missing board or sprint context.");
-        var sprint = (await context.Platform.Work.ListSprintsAsync(boardId, cancellationToken))
-            .SingleOrDefault(x => x.Id == sprintId);
+        var sprints = await context.Platform.Work.ListSprintsAsync(boardId, cancellationToken);
+        var sprint = sprints.SingleOrDefault(x => x.Id == sprintId);
         if (sprint is null) return PersonalTodoResult.Blocked("The authoritative sprint no longer exists.");
         var returning = sprint.Status == "AwaitingAcceptance" && item.WorkContext.WorkItemId.HasValue;
         if (!returning && !string.Equals(sprint.Status, "Planned", StringComparison.OrdinalIgnoreCase))
@@ -1621,6 +1639,9 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase
             return PersonalTodoResult.WaitingUntil(DateTimeOffset.UtcNow.Add(CoordinationReviewDelay),
                 "Current planning evidence is required before finalizing sprint scope.");
         var current = await context.Platform.Work.ReadBoardAsync(boardId, cancellationToken);
+        var holds = await InputHoldsAsync(current, sprints, context, cancellationToken);
+        if (holds.Problem != null || current.Items.Any(t => t.SprintId == sprintId && holds.Items.Contains(t.Id)))
+            return PersonalTodoResult.Blocked(holds.Problem ?? "The proposed sprint contains a ticket awaiting an unfinished prerequisite.");
         var fixes = returning ? await ReadAuthorizedCorrectiveItemsAsync(project, boardId, item.WorkContext.WorkItemId!.Value,
             context, cancellationToken) : null;
         if (fixes is not null && (fixes.Count == 0 || !fixes.SetEquals(current.Items.Where(t => t.SprintId == sprintId &&
@@ -1847,20 +1868,23 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase
             item.EstimatePoints, item.EstimateProvenance?.SourceDigest);
     }
 
-    private static IReadOnlyList<WorkItem> SelectDependencyOrderedScope(IReadOnlyList<WorkItem> candidates)
+    internal static IReadOnlyList<WorkItem> SelectDependencyOrderedScope(IReadOnlyList<WorkItem> candidates, decimal? capacity = null)
     {
         var candidateIds = candidates.Select(x => x.Id).ToHashSet();
         var selected = new List<WorkItem>();
         var selectedIds = new HashSet<Guid>();
+        decimal selectedPoints = 0;
         var remaining = candidates.OrderBy(x => x.Rank).ThenBy(x => x.Id).ToList();
         while (remaining.Count > 0)
         {
             var progressed = false;
             foreach (var candidate in remaining.ToList())
             {
-                if (candidate.Planning?.DependencyItemIds.Any(id => candidateIds.Contains(id) &&
-                        !selectedIds.Contains(id)) == true)
+                if (SchedulingInputs(candidate).Any(id => candidateIds.Contains(id) && !selectedIds.Contains(id)))
                     continue;
+                if (capacity > 0 && selectedPoints + candidate.EstimatePoints > capacity)
+                    continue;
+                selectedPoints += candidate.EstimatePoints ?? 0;
                 selected.Add(candidate);
                 selectedIds.Add(candidate.Id);
                 remaining.Remove(candidate);

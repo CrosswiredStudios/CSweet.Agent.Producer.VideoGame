@@ -1,4 +1,4 @@
-# Producer 6.25.0
+# Producer 6.26.0
 
 Gabriel separates implementation checks from verification of a submitted record when staffing a sprint. [Release notes](releases/6.24.27.md)
 

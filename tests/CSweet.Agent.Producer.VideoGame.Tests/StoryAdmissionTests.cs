@@ -45,6 +45,7 @@ public sealed partial class ProgressivePlanningTests
                 bool hasBriefs = input.GetProperty("provisional").ValueKind == JsonValueKind.Array;
                 var reply = new SpecialistAgent.ReviewChoice("Advance the first Story", 0, true, hasBriefs,
                     "After preparation", "Planning only", [new("proceed", "The scope is current", null, [0])]) { Disposition = "select",
+                    RequiredInputs = input.GetProperty("provisional").ValueKind == JsonValueKind.Array ? input.GetProperty("provisional").EnumerateArray().Select(_ => Array.Empty<int>()).ToArray() : null,
                     TaskOutcomes = hasBriefs ? input.GetProperty("provisional").EnumerateArray().Select(t => new[] { t.GetProperty("Title").GetString()! }).ToArray() : null };
                 return Task.FromResult<object>(new { text = JsonSerializer.Serialize(reply, new JsonSerializerOptions(JsonSerializerDefaults.Web)) });
             });

@@ -331,6 +331,9 @@ public sealed partial class SpecialistAgent
             a.StageKey == r.StageKey && a.AgentInstallationId is not null && a.Requirements?.RequiredRoleKey == r.RequiredRoleKey &&
             a.SelectionEvidence is not null)).ToArray();
 
+    private static IEnumerable<Guid> SchedulingInputs(WorkItem item) =>
+        (item.Planning?.DependencyItemIds ?? []).Union(item.Delivery?.DependencyItemIds ?? []);
+
     internal static IReadOnlyList<WorkItem> EligibleCandidateScope(IReadOnlyList<WorkItem> candidates, IReadOnlyList<WorkItem> allItems, bool estimationOnly = false)
     {
         var completed = allItems.Where(x => x.Status.Equals("Done", StringComparison.OrdinalIgnoreCase) ||
@@ -339,7 +342,7 @@ public sealed partial class SpecialistAgent
         while (true)
         {
             var ids = eligible.Select(x => x.Id).ToHashSet();
-            var removed = eligible.RemoveAll(x => x.Planning?.DependencyItemIds.Any(id => !completed.Contains(id) && !ids.Contains(id)) == true);
+            var removed = eligible.RemoveAll(x => SchedulingInputs(x).Any(id => !completed.Contains(id) && !ids.Contains(id)));
             if (removed == 0) return eligible;
         }
     }
