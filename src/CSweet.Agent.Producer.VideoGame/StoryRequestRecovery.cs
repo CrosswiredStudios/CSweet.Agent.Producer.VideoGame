@@ -183,6 +183,37 @@ public sealed partial class SpecialistAgent
             ownership is not null && OwnershipCandidates(SuccessorCandidates(outline.DeliveryItems, progress.DetailedStoryKeys.ToHashSet()),
                 outline.DeliveryItems, ownership).All(x => x.ProposalKey != story))
             return new(progress); // Reread changed direction and scoped holds through the ordinary planning review.
+        // Reconsider the pinned parent instead of resending a failed correction from the
+        // obsolete reviewer. Normal admission still validates scope and earlier decisions.
+        if (previous.Session.Status is "Blocked" or "Failed" &&
+            previous.Scope is { Adaptive: true, PreviousDraft: Guid parentId, PreviousDigest: { Length: 64 } digest,
+                TicketCorrections.Count: > 0 } && previous.Request.Payload.TryGetProperty("refinementContract", out var policy) &&
+            policy.GetString() != OwnershipContractRevision && !previous.Request.Payload.TryGetProperty("rejectedDraftDigest", out _))
+        {
+            var parent = await context.Platform.Communication.ReadCoordinationAsync(parentId, token);
+            var source = parent.Turns.SingleOrDefault(t => t.Ordinal == 0 &&
+                t.SpeakerOrganizationUserId == authority.Initiator.OrganizationUserId)?.Artifact;
+            var result = parent.Turns.OrderBy(t => t.Ordinal).LastOrDefault(t =>
+                t.SpeakerOrganizationUserId == authority.Target.OrganizationUserId &&
+                t.Artifact?.Type == "video-game.production.technical-delivery-proposal.v1")?.Artifact;
+            if (parent.Id != parentId || parent.Status != "Completed" || parent.BoardSource?.BoardId != boardId ||
+                parent.Initiator.OrganizationUserId != authority.Initiator.OrganizationUserId ||
+                parent.Target.OrganizationUserId != authority.Target.OrganizationUserId ||
+                result is not { IsFinalPage: true } || result.Digest != digest ||
+                source is not { IsFinalPage: true, Type: "video-game.production.planning-cycle.v1" } ||
+                source.Key != cycle.PlanningFingerprint || !source.Payload.TryGetProperty("progressivePlanning", out var binding) ||
+                binding.Deserialize<ProgressiveRequest>(ProgressiveJson) is not { Phase: "Story", Adaptive: true, DraftBasis: string parentBasis } parentScope ||
+                parentScope.ScopeKey != evidence.ScopeKey || parentScope.OutlineDigest != evidence.OutlineDigest ||
+                parentScope.StoryKey != story || (parentScope.ReviewDirectionsDigest ?? parentScope.DirectionsDigest) != direction ||
+                !(parentScope.DetailedStoryKeys ?? []).ToHashSet().SetEquals(progress.DetailedStoryKeys) ||
+                result.Payload.Deserialize<GameTechnicalDeliveryProposalV1>() is not { } parentProposal ||
+                parentProposal.Cycle.WorkstreamId != cycle.WorkstreamId || parentProposal.Cycle.TeamId != cycle.TeamId ||
+                parentProposal.Cycle.BoardId != boardId || parentProposal.Cycle.ApprovedPackageDigest != cycle.ApprovedPackageDigest)
+                return new(progress, Blocker: MissingStoryAttempts);
+            return new(progress with { RefinementSessionId = parentId, PendingStoryKey = story,
+                AcceptedBases = new Dictionary<string,string>(progress.AcceptedBases) { [story] = parentBasis } });
+        }
+
         // 6.24.17 sent an immutable review of the former type as its only document.
         // Convert that exact revision, including the original guidance and ticket corrections.
         if (previous.Session.Status == "Blocked" && IsLegacyReviewFailure(CollaboratorDiagnostic(previous.Session)) &&

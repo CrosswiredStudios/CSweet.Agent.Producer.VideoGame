@@ -216,6 +216,7 @@ public sealed partial class SpecialistAgent
                     draft = StoryReviewDraft.FromProposal(retainedStory, retainedId, artifact.Digest, proposal);
             }
         }
+        var priorReturns = draft is null ? [] : ReturnsFor(progress, draft.Story.ProposalKey);
         var reviewTasks = draft?.Tasks;
         object? revisionCoverage = null;
         if (draft != null && admitting)
@@ -223,8 +224,9 @@ public sealed partial class SpecialistAgent
             var narrowed = await ReadRevisionReviewAsync(draft, cycle, context, token);
             if (narrowed != null)
             {
-                reviewTasks = narrowed;
-                var inspected = narrowed.Select(t => t.ProposalKey).ToHashSet();
+                // Repeated focused edits can hide cross-ticket conflicts. Reconsider all owners together.
+                reviewTasks = priorReturns.Length >= 2 ? draft.Tasks : narrowed;
+                var inspected = reviewTasks.Select(t => t.ProposalKey).ToHashSet();
                 static string OutcomeSummary(string brief)
                 {
                     var firstLine = brief.Split('\n', 2)[0];
@@ -246,7 +248,7 @@ public sealed partial class SpecialistAgent
         {
             var scope = new[] { draft.Story.ProposalKey, draft.Story.ParentProposalKey };
             admissionKey = "game-draft-admission:" + ProducerPolicyFingerprint.Digest(JsonSerializer.Serialize(new {
-                modelContract = "draft-admission.v9", draft.SessionId, draft.ArtifactDigest, story = draft.Story.ProposalKey,
+                modelContract = OwnershipContractRevision, draft.SessionId, draft.ArtifactDigest, story = draft.Story.ProposalKey,
                 cycle.ApprovedPackageDigest, progress.OutlineDigest, candidateKeys,
                 tickets = board.Items.Where(i => i.ProposalProvenance is { } p && (scope.Contains(p.ProposalItemKey) ||
                     draft.Tasks.Any(t => t.ProposalKey == p.ProposalItemKey))).OrderBy(i => i.Id).Select(i => new { i.Id, i.PlanningRevision }),
@@ -259,7 +261,7 @@ public sealed partial class SpecialistAgent
         // Keep historical receipt identities for reviews that do not have a completed draft.
         if (draft is not null)
             evidenceDigest = ProducerPolicyFingerprint.Digest(JsonSerializer.Serialize(new {
-                contract = "review-inputs.v3", evidenceDigest, draft.SessionId, draft.ArtifactDigest, draft.Story.ProposalKey }));
+                contract = OwnershipContractRevision, evidenceDigest, draft.SessionId, draft.ArtifactDigest, draft.Story.ProposalKey }));
         var store = new RevisionSafeProjectState(context.Platform);
         var technicalConstraints = draft?.TechnicalConstraints is { Count: > 0 } returnedConstraints ? returnedConstraints : outlineConstraints ?? [];
         var brief = await context.Platform.Artifacts.GetAsync(handoff.ArtifactId, token);
@@ -352,6 +354,14 @@ public sealed partial class SpecialistAgent
                     Use zero-based indexes into inputCatalog. For an independent task use []. Example for two tickets: [[],[0]].
                     Inspect the implementation assumptions, acceptance criteria and verification against an empty workspace.
                     Include inputs needed by instructions, integrations and tests. Do not just copy declared dependencies.
+                    Compare previousReturns with the current work. Identify resolved and recurring objections. A completed
+                    conversation alone does not resolve a finding. After repeated returns reassess the whole graph and the
+                    original requirement. Do not repeat the same instruction. Give a materially different correction, choose
+                    other eligible work or seek a specific decision from the authorized owner when needed.
+                    For each named sibling, ask what concrete output this ticket needs from it. Exclude downstream readers,
+                    examples and out-of-scope references. If A supplies B, B needs A even when A mentions B as its consumer.
+                    For cumulative documents distinguish adding a section from verifying inherited sections. A combined
+                    check can verify earlier work through its dependencies without reassigning authorship.
                     If a required output has no owner, return the affected ticket for revision. Never invent a provider.
                     Return separable results to Victor for smaller tickets, including sequential ones. Keep their verification with each result.
                     Inspect the boundaries inside each ticket even in a multi-ticket Story. For each dependency ask which output the consumer actually needs.
@@ -389,6 +399,7 @@ public sealed partial class SpecialistAgent
                         resources = resourceContext.Resources.Select(r => new { r.Id, r.ResourceType, r.ProfileKey,
                             Purpose = ScopeHint(r.Purpose), r.Status, Condition = ScopeHint(r.Condition), Cost = r.Plan?.Cost, Currency = r.Plan?.Currency })
                     }, technicalConstraints,
+                    previousReturns = priorReturns.Select(r => new { r.Tickets, r.Objection }),
                     provisionalStory = draft?.Story.ProposalKey, storyDefinition = draft?.Story, provisional = reviewTasks, inputCatalog = draft?.Tasks.Select((t,index) => new { index, t.ProposalKey, t.Title }), revisionCoverage, copiesWholeStory = draft?.CopiesWholeStory == true,
                     ticketComparisonsAvailable = canRequestComparisons, evidence, roles,
                     roster = roster.Members.Select(m => new { m.DisplayName, m.DeclaredRoleKeys,m.SpecializationKeys,m.IsAvailable }) }))

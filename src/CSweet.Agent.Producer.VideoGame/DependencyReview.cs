@@ -27,12 +27,9 @@ public sealed partial class SpecialistAgent
                 if (reachable.Add(key) && byKey.TryGetValue(key, out var task))
                     foreach (var next in task.DependencyProposalKeys) pending.Push(next);
 
-            // A concrete, machine-issued reference in a brief needs an explanation even when the
-            // reviewer missed it. Do not guess an edge from a substring or edit the approved scope.
-            var references = System.Text.RegularExpressions.Regex.Matches(
-                string.Join("\n", consumer.AcceptanceCriteria.Prepend(consumer.Description)), @"[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)+")
-                .Select(m => m.Value).Where(k => k != consumer.ProposalKey && byKey.ContainsKey(k));
-            var missing = row.Select(j => catalog[j].ProposalKey).Concat(references)
+            // Only an output needed for implementation or verification implies an edge.
+            // The brief also names downstream readers and siblings explicitly outside its scope.
+            var missing = row.Select(j => catalog[j].ProposalKey)
                 .Except(reachable, StringComparer.Ordinal).ToArray();
             if (missing.Length > 0)
                 result.Add(new(i, "Reconcile missing inputs from " + string.Join(", ", missing.Select(k => k + " (" + byKey[k].Title + ")")) +

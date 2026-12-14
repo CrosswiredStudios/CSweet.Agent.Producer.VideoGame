@@ -153,6 +153,15 @@ public sealed partial class SpecialistAgent
         var known = leaves.Select(x => x.ProposalKey).ToHashSet();
         if (leaves.Any(x => x.DependencyProposalKeys.Any(key => !known.Contains(key))))
             throw new InvalidOperationException("An increment depends on unplanned future executable work.");
+        var consumers = leaves.SelectMany(t => t.DependencyProposalKeys.Select(input => (input, t.ProposalKey)))
+            .ToLookup(edge => edge.input, edge => edge.ProposalKey);
+        var remaining = leaves.ToDictionary(t => t.ProposalKey, t => t.DependencyProposalKeys.Count);
+        var ready = new Queue<string>(remaining.Where(pair => pair.Value == 0).Select(pair => pair.Key));
+        while (ready.TryDequeue(out var input))
+            foreach (var consumer in consumers[input])
+                if (--remaining[consumer] == 0) ready.Enqueue(consumer);
+        if (remaining.Values.Any(count => count != 0))
+            throw new InvalidOperationException("The proposed execution dependencies contain a cycle. Check which output each ticket consumes.");
     }
 
     internal static string? NextProgressiveStory(IReadOnlyList<GameProposedWorkItemV1> outline,
@@ -221,6 +230,7 @@ public sealed partial class SpecialistAgent
         var directionReview = evidence.Phase == "Direction" ? evidence : null;
         if (directionReview is not null) evidence = evidence with { Phase = "Outline", DetailedStoryKeys = [] };
         progress ??= new(evidence.ScopeKey, evidence.OutlineDigest, evidence.DirectionsDigest, []);
+        progress = progress with { ReviewPolicy = OwnershipContractRevision };
         try
         {
             ValidateProgressiveProposal(outline, evidence, outline, evidence, [], null);
@@ -340,6 +350,7 @@ public sealed partial class SpecialistAgent
                         return new(progress, Waiting: "The provisional Story still needs its prerequisite acceptance.");
                     if (decision.Story == pending && !decision.KeepDraft)
                     {
+                        if (RecordReturn(ref progress, returnedDraft, decision) is { } stop) return stop;
                         var revisionBasis = ProducerPolicyFingerprint.Digest(JsonSerializer.Serialize(new {
                             previous = currentSession.Id, currentArtifact.Digest, review = decision.Basis }));
                         var bases = new Dictionary<string,string>(progress.AcceptedBases) { [pending] = revisionBasis };
@@ -360,7 +371,8 @@ public sealed partial class SpecialistAgent
                 // Reading the last published proposal cannot resolve a failure in a later request.
                 if (progress.PendingStoryKey is not null || sessionId != progress.LastPublishedSessionId)
                     progress = progress with { StoryRetries = 0, StoryRetryReason = null, FailedStorySessionId = null };
-                progress = progress with { DetailedStoryKeys = currentEvidence.DetailedStoryKeys, PendingStoryKey = null, AdmissionReviewBasis = null };
+                progress = progress with { DetailedStoryKeys = currentEvidence.DetailedStoryKeys, PendingStoryKey = null, AdmissionReviewBasis = null,
+                    StoryReturns = progress.StoryReturns.Where(r => !currentEvidence.DetailedStoryKeys.Contains(r.Story)).ToArray() };
                 if (progress.ScheduledArtifactDigest != currentArtifact.Digest || needsAuthorityReconciliation)
                     return new(progress, currentSession) { ReviewedAuthorityQuestions = reviewedQuestions };
             }
@@ -500,6 +512,9 @@ public sealed partial class SpecialistAgent
                 return new(progress with { RefinementSessionId = draft, PendingStoryKey = next, AdmissionReviewBasis = assessment?.Basis, DraftStoryKey = null,
                     DraftBasis = null, DraftSessionId = null, AcceptedBases = new Dictionary<string,string>(progress.AcceptedBases) { [next] = progress.DraftBasis! } }, Waiting: "Prerequisites have independent acceptance. Recheck the provisional proposal before publishing.") { OwnNextStep = true };
             }
+            if (assessment?.RevisionSource is { } source && source.Story.ProposalKey == next &&
+                progress.DraftSessionId == source.SessionId && RecordReturn(ref progress, source, assessment) is { } stopDraft)
+                return stopDraft;
             var session = await RequestStoryAsync(next, basis);
             if (!accepted)
                 return new(progress with { DraftStoryKey = next, DraftBasis = basis, DraftDirection = direction, DraftSessionId = session.Id },
@@ -523,6 +538,34 @@ public sealed partial class SpecialistAgent
                 "Progressive planning retained the existing scope but could not advance: " + error.Message +
                 " Escalate through the reporting manager for a code correction. Retry only after its cause changes; accepted scope and saved specialist output are retained.");
         }
+    }
+
+    private static StoryReturn[] ReturnsFor(ProgressivePlanningProgress progress, string story) =>
+        progress.StoryReturns.Where(r => r.Story == story &&
+            r.Direction == (progress.ReviewedDirectionsDigest ?? progress.DirectionsDigest)).ToArray();
+
+    private static ProgressiveAdvance? RecordReturn(ref ProgressivePlanningProgress progress, StoryReviewDraft draft, ReviewEffects decision)
+    {
+        var story = draft.Story.ProposalKey;
+        var history = ReturnsFor(progress, story);
+        if (history.Any(r => r.SessionId == draft.SessionId)) return null;
+        var issues = decision.TicketCorrections;
+        var objection = ScopeHint(issues is { Count: > 0 }
+            ? string.Join(" | ", issues.OrderBy(p => p.Key).Select(p => p.Value)) : decision.Guidance);
+        var tickets = ScopeHint(string.Join(", ", (issues?.Keys ?? []).Concat(decision.RetiredTickets?.Keys ?? []).Order()));
+        var finding = ProducerPolicyFingerprint.Digest(JsonSerializer.Serialize(new {
+            corrections = issues?.OrderBy(p => p.Key), retired = decision.RetiredTickets?.OrderBy(p => p.Key),
+            guidance = issues is { Count: > 0 } ? null : decision.Guidance,
+            graph = draft.Tasks.Select(t => new { t.ProposalKey, t.DependencyProposalKeys, t.AcceptanceCriteria })
+        }));
+        // Session IDs change on each successful handoff. Keep the budget on the unresolved Story.
+        // Count only issued revision requests. Replaying an interrupted dispatch uses its original key.
+        if (history.Length >= 5 || history.Count(r => r.FindingDigest == finding) >= 2)
+            return new(progress, Blocker: $"{PlanningRecoveryMarker}: The board manager and technical owner must reconcile {story} " +
+                $"after {history.Length} returns. Review the retained draft and address the remaining objection before resuming. {objection}");
+        var entry = new StoryReturn(story, progress.ReviewedDirectionsDigest ?? progress.DirectionsDigest, draft.SessionId, objection, tickets, finding);
+        progress = progress with { StoryReturns = [.. progress.StoryReturns.Where(r => r.Story != story || r.Direction == entry.Direction), entry] };
+        return null;
     }
 
     private static ProgressiveAdvance RetryStory(ProgressivePlanningProgress progress, string reason, string description)

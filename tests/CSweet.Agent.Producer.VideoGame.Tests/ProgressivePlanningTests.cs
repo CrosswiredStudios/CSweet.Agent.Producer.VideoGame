@@ -60,6 +60,19 @@ public sealed partial class ProgressivePlanningTests
         Assert.NotNull((await f.Review(result.Progress)).Session);
     }
 
+    [Fact]
+    public async Task Actual_cycles_are_rejected_before_review_even_when_both_keys_exist()
+    {
+        var f = new Fixture(adaptive: true);
+        var kickoff = await f.Review(null);
+        f.CompleteRefinement();
+        var proposal = f.Detail! with { DeliveryItems = f.Detail!.DeliveryItems.Select(t =>
+            t.ProposalKey == "implementation" ? t with { DependencyProposalKeys = ["qa"] } : t).ToArray() };
+        var evidence = SpecialistAgent.ReadProgressiveEvidence(f.DetailArtifact!)!;
+        Assert.Contains("cycle", Assert.Throws<InvalidOperationException>(() => SpecialistAgent.ValidateProgressiveProposal(
+            f.Outline, f.Evidence, proposal, evidence, [], kickoff.Progress.PendingStoryKey)).Message);
+    }
+
     [Theory]
     [InlineData(true, false)]
     [InlineData(true, true)]

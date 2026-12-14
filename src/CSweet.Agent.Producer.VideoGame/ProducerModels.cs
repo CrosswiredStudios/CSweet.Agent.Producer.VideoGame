@@ -113,7 +113,10 @@ public sealed record ProgressivePlanningProgress(string ScopeKey, string Outline
     public string? ReviewedDirectionsDigest { get; init; }
     public IReadOnlyDictionary<string,string> AcceptedBases { get; init; } = new Dictionary<string,string>();
     public Guid? LastPublishedSessionId { get; init; }
+    public string? ReviewPolicy { get; init; }
     public string? AdmissionReviewBasis { get; init; }
+    // Compact summaries for open Stories only. The original sessions retain the complete feedback.
+    public IReadOnlyList<StoryReturn> StoryReturns { get; init; } = [];
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public KickoffSelection? ReviewedKickoffSelection { get; init; }
     public Guid? DraftSessionId { get; init; }
@@ -131,6 +134,7 @@ public sealed record ProgressivePlanningProgress(string ScopeKey, string Outline
     public Guid? FailedStorySessionId { get; init; }
 }
 
+public sealed record StoryReturn(string Story, string Direction, Guid SessionId, string Objection, string Tickets, string FindingDigest);
 public sealed record ProvisionalStory(Guid SessionId, string Basis, string Direction, string ParentRevision);
 public sealed record KickoffSelection(string FirstEligible, string Selected, string Direction);
 

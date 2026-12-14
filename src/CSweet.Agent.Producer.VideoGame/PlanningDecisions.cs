@@ -67,6 +67,30 @@ public sealed partial class SpecialistAgent
                 cycle.BoardId != item.WorkContext.BoardId || cycle.TeamId != item.WorkContext.TeamId ||
                 cycle.PlanningFingerprint != item.WorkContext.SourceFingerprint) continue;
 
+            // A successful transport can still leave a pre-upgrade admission pending for a long timer.
+            // Only resume our own completed handoff. Active requests keep their completion wake.
+            if (item.CorrelationId == $"{PlanningCommitmentPrefix}{project:N}:{cycle.PlanningFingerprint}" &&
+                item.Status == PersonalTodoStatuses.Running && item.Wait is { Dependency: null } &&
+                cycle.Progressive is { PendingStoryKey: string story, RefinementSessionId: Guid pending } progress &&
+                !progress.DetailedStoryKeys.Contains(story) && progress.LastPublishedSessionId != pending &&
+                progress.ReviewPolicy != OwnershipContractRevision)
+            {
+                var retained = await context.Platform.Communication.ReadCoordinationAsync(pending, token);
+                if (retained.Status == AgentCoordinationStatuses.Completed && retained.BoardSource?.BoardId == cycle.BoardId &&
+                    retained.Initiator.OrganizationUserId == owner &&
+                    retained.Turns.FirstOrDefault(t => t.Ordinal == 0 && t.SpeakerOrganizationUserId == owner)?.Artifact is { } input &&
+                    input.Payload.TryGetProperty("progressivePlanning", out var data) &&
+                    data.Deserialize<ProgressiveRequest>(ProgressiveJson) is { Phase: "Story", Adaptive: true } request &&
+                    request.StoryKey == story && request.OutlineDigest == progress.OutlineDigest && request.ScopeKey == progress.ScopeKey &&
+                    request.DraftBasis != null && progress.AcceptedBases.GetValueOrDefault(story) == request.DraftBasis)
+                {
+                    var repair = $"admission:{OwnershipContractRevision}:{pending:N}";
+                    if (await AuthorizeContinuationRecoveryAsync(item, repair, context, token))
+                        await RequeueReviewAsync(item, $"{repair}:{item.Revision}");
+                    continue;
+                }
+            }
+
             if ((item.BlockReason?.StartsWith(ExhaustedRefinement, StringComparison.Ordinal) == true ||
                  item.Status == PersonalTodoStatuses.Running && item.Wait is { Dependency: null } &&
                  cycle.Progressive is { PendingStoryKey: not null, LastPublishedSessionId: null }) &&
