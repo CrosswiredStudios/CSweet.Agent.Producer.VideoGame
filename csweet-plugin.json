@@ -20,7 +20,7 @@
   },
   "id": "com.csweet.video-game-producer",
   "name": "Gabriel Reyes",
-  "version": "6.24.27",
+  "version": "6.25.0",
   "publisher": {
     "id": "com.csweet",
     "name": "C-Sweet"
@@ -316,6 +316,7 @@
     }
   ],
   "requires": [
+    {"name": "platform.pipeline.read.v1", "scope": "organization", "purpose": "Check pipeline status and environment evidence in assigned projects.", "modelVisible": false},
     {
       "name": "platform.evaluation-session.plan.v1",
       "scope": "organization",

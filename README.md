@@ -1,4 +1,4 @@
-# Producer 6.24.27
+# Producer 6.25.0
 
 Gabriel separates implementation checks from verification of a submitted record when staffing a sprint. [Release notes](releases/6.24.27.md)
 
@@ -634,3 +634,7 @@ The shared SDK reads exact accepted source revisions with SHA-256 checks for bot
 ## Brickstorm regression
 
 From the agent repository, run `dotnet test --filter Category=AgentHarness` after restoring the matching SDK and testing packages. The two cases use the same reconstructed planning checkpoint. One redelivers a due wake after restart. The other also loses the response to an accepted coordination request and checks that the next attempt reuses its key. Both run with a scripted platform.
+
+## Project pipelines (6.25.0)
+
+Select the deployed healthy development build for gameplay assessment even when a newer pipeline run has failed. Review `platform.pipeline.read.v1` when updating the installation.

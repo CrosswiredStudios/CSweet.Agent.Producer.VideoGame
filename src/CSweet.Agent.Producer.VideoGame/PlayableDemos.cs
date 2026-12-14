@@ -64,11 +64,15 @@ public sealed partial class SpecialistAgent
         if (board.WorkstreamId is not Guid project || !Guid.TryParse(context.Identity?.ManagerEmployeeId, out var director)) return;
         var evaluations = await context.Platform.ReadEvaluationSessionsAsync(new(WorkstreamId: project), ct);
         var builds = await context.Platform.ReadBuildsAsync(new(WorkstreamId: project), ct);
-        var build = builds.Where(b => b.WorkstreamId == project && (b.TeamId is null || b.TeamId == board.TeamId))
+        var pipeline = await context.Platform.Pipelines.ReadAsync(project, ct);
+        var deployed = pipeline.Development;
+        if (deployed == null && pipeline.Definitions.Any(p => p.Status == "Active")) return;
+        var build = builds.Where(b => b.WorkstreamId == project && (b.TeamId is null || b.TeamId == board.TeamId) &&
+            (deployed == null || b.Id == deployed.BuildId && b.SourceRevision == deployed.CommitSha))
             .OrderByDescending(b => b.CreatedAt).ThenByDescending(b => b.Id).FirstOrDefault();
         if (build == null || build.Status is "Queued" or "Running" or "Pending") return;
         if (build.Status != DeliveryBuildStatuses.Succeeded || build.Provenance?.SourceRevision != build.SourceRevision ||
-            !build.Outputs.Any(f => f.RelativePath == "index.html" && f.ContentType.Split(';')[0].Trim().Equals("text/html", StringComparison.OrdinalIgnoreCase)))
+            deployed == null && !build.Outputs.Any(f => f.RelativePath == "index.html" && f.ContentType.Split(';')[0].Trim().Equals("text/html", StringComparison.OrdinalIgnoreCase)))
         {
             await RequestDemoRepairAsync(board, build, "Provide a successful downloadable browser package at the intended revision.", context, ct);
             return;
