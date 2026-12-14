@@ -1,4 +1,6 @@
-# Producer 6.26.0
+# Producer 6.27.0
+
+Gabriel uses the team-scoped `work.orchestration.replan.v1` capability to add reviewed prerequisites to an active sprint. The board manager needs scope authority and separate capacity authority for an increase. The original ticket retains its attempt history and resumes after its inputs finish. [Release notes](releases/6.27.0.md)
 
 Gabriel separates implementation checks from verification of a submitted record when staffing a sprint. [Release notes](releases/6.24.27.md)
 

@@ -20,7 +20,7 @@
   },
   "id": "com.csweet.video-game-producer",
   "name": "Gabriel Reyes",
-  "version": "6.26.0",
+  "version": "6.27.0",
   "publisher": {
     "id": "com.csweet",
     "name": "C-Sweet"
@@ -578,6 +578,12 @@
       "name": "work.orchestration.read",
       "scope": "team",
       "purpose": "Reconcile authoritative execution state, blockers, and retries."
+    },
+    {
+      "name": "work.orchestration.replan.v1",
+      "scope": "team",
+      "modelVisible": false,
+      "purpose": "Admit reviewed prerequisite tasks into a managed active sprint and wait for them on the original blocked ticket."
     },
     {
       "name": "work.orchestration.cancel",

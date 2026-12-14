@@ -7,13 +7,13 @@ public sealed partial class SpecialistAgent
 {
     private static async Task<string?> FinalizeSprintDeliveriesAsync(
         PersonalTodoItem commitment, Guid boardId, Guid sprintId,
-        AgentRuntimeContext context, CancellationToken cancellationToken)
+        AgentRuntimeContext context, CancellationToken cancellationToken, IReadOnlySet<Guid>? inputs = null)
     {
         var board = await context.Platform.Work.ReadBoardAsync(boardId, cancellationToken);
         if (board.Board.WorkstreamId != commitment.WorkContext?.WorkstreamId ||
             board.Board.TeamId != commitment.WorkContext?.TeamId)
             return "Sprint delivery finalization requires the current project board and approved team.";
-        if (board.Board.TeamId is { } staffingTeam && board.Board.WorkstreamId is { } staffingProject &&
+        if (inputs == null && board.Board.TeamId is { } staffingTeam && board.Board.WorkstreamId is { } staffingProject &&
             board.Board.ManagerOrganizationUserId is { } manager && manager.ToString() == context.Identity?.EmployeeId)
         {
             var roster = await ReadManagerTeamAsync(staffingTeam, context, cancellationToken);
@@ -23,10 +23,14 @@ public sealed partial class SpecialistAgent
             if (gaps is not null) return gaps;
             board = await context.Platform.Work.ReadBoardAsync(boardId, cancellationToken);
         }
-        var scope = board.Items.Where(x => x.SprintId == sprintId &&
+        var scope = board.Items.Where(x => (x.SprintId == sprintId || inputs?.Contains(x.Id) == true && x.SprintId == null) &&
             x.ExecutionMode == WorkItemExecutionModes.Executable &&
             x.Status is not ("Completed" or "Done" or "Cancelled")).ToArray();
-        var pending = scope.Where(x => x.Delivery is null).ToArray();
+        if (inputs != null && !inputs.IsSubsetOf(scope.Where(t => t.SprintId == null).Select(t => t.Id)))
+            return "The prerequisite scope changed during finalization.";
+        var pending = scope.Where(x => x.Delivery is null && (inputs == null || inputs.Contains(x.Id))).ToArray();
+        if (inputs != null && pending.Length > 0 && scope.Any(t => t.Delivery?.DeliveryPlanId != null))
+            return "The delivery owner must bind the new prerequisites to the approved delivery plan before admission.";
         if (pending.Length == 0) return null;
         if (commitment.WorkContext?.WorkstreamId is not { } projectId ||
             board.Board.WorkstreamId != projectId || commitment.WorkContext.TeamId is not { } teamId ||

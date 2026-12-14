@@ -20,6 +20,7 @@ public sealed class InputReviewTests
         return briefs.Select((b, i) => new WorkItem(Guid.NewGuid(), Guid.NewGuid(), story, i is 1 or 2 ? null : sprint,
             "Task", b.Title, b.Description, i switch { 0 => "Completed", 3 => "Blocked", _ => "Ready" },
             "High", new[] { 3, 5, 8, 5, 2 }[i], i, 1, null) {
+                Delivery = new(story, ["Original scope"], ["Verify the brief"]) { BaseBranch = "main" },
                 Identifier = $"GAME-{i + 11}", PlanningRevision = 3, Planning = new(["Original scope"], ["Verify the brief"]),
                 ProposalProvenance = new(story, new string('a', 64), b.Key) }).ToArray();
     }
@@ -51,6 +52,18 @@ public sealed class InputReviewTests
     public Task Attention_discovers_the_retained_clarification_when_the_reply_event_was_missed() =>
         Replay(false, missedReply: true);
 
+    [Fact, Trait("Category","AgentHarness")]
+    public Task Newly_created_ready_bug_is_reused_without_proposal_provenance() => Replay(false, newBug: true);
+
+    [Fact, Trait("Category","AgentHarness")]
+    public Task Capacity_decision_keeps_the_original_sprint_and_refers_to_its_owner() => Replay(false, fixedCapacity: true);
+
+    [Fact, Trait("Category","AgentHarness")]
+    public Task Missing_prerequisite_requires_the_approved_package_before_refinement() => Replay(false, missing: true);
+
+    [LiveFact, Trait("Category","LiveModel"), Trait("Category","AgentHarness")]
+    public Task Live_absent_producers_require_approved_refinement() => Replay(true, missing: true);
+
     private sealed class LiveFactAttribute : FactAttribute
     {
         public LiveFactAttribute()
@@ -62,7 +75,7 @@ public sealed class InputReviewTests
     [LiveFact, Trait("Category","LiveModel"), Trait("Category","AgentHarness")]
     public Task Live_clarification_identifies_the_missing_scene_runner_and_readout() => Replay(true);
 
-    private static async Task Replay(bool live, bool missedReply = false)
+    private static async Task Replay(bool live, bool missedReply = false, bool newBug = false, bool fixedCapacity = false, bool missing = false)
     {
         var now = DateTimeOffset.UtcNow;
         var manager = Guid.NewGuid();
@@ -70,8 +83,9 @@ public sealed class InputReviewTests
         var team = Guid.NewGuid();
         var board = new WorkBoardSummary(Guid.NewGuid(), "Game", "", false, false, 1, [])
             { ManagerOrganizationUserId = manager, WorkstreamId = project, TeamId = team };
-        var sprint = new WorkSprint(Guid.NewGuid(), board.Id, "Sprint", "", "Active", null,null,now,null,null,10,1,3,1,1) { Sequence = 1 };
+        var sprint = new WorkSprint(Guid.NewGuid(), board.Id, "Sprint", "", "Active", null,null,now,null,10,3,1,10,3,1) { Sequence = 1 };
         var tickets = Tickets(sprint.Id);
+        if (newBug) tickets[1] = tickets[1] with { Kind = "Bug", ProposalProvenance = null };
         var blocked = tickets[3];
         var author = Guid.NewGuid();
         var technical = Guid.NewGuid();
@@ -81,6 +95,7 @@ public sealed class InputReviewTests
         var reply = new WorkItemComment(Guid.NewGuid(), blocked.Id, "AgentInstallation", technical, "Planner",
             "[task-revision:v1:clarify]\nDo the scene and runner already exist outside this sprint? If so land them first and resume unchanged.", 1, now, null)
             { Kind = "discussion.reply", CausationId = Discussion.Correlation(question.Id,1) };
+        if (missing) reply = reply with { Body = "[task-revision:v1:clarify]\nThe approved brief requires the scene and shared runner. I verified that no current ticket supplies either one. Both must land before the readout. Preserve its acceptance criteria." };
         var wait = new Discussion.ResponseWait(board.Id, blocked.Id, question.Id, 1, technical) { RequiresRevision = true };
         var id = Guid.NewGuid();
         var stage = new WorkStageExecutionResponse(id, "specialist-execution", "AgentExecution", 0, "Blocked",
@@ -104,7 +119,11 @@ public sealed class InputReviewTests
         states[portfolio] = new(Guid.NewGuid(), portfolio,"test",1,"Active",new Dictionary<string,string>(), [], "", [], Guid.Empty,
             JsonSerializer.SerializeToElement(new ProducerOperatingState { PlanningCycles = new Dictionary<Guid,ProducerPlanningCycleState> {
                 [project] = new(project,board.Id,team,"plan",null,null,null,null,null,"accepted",now) } },Json),1,now,now);
+        var prepKey = $"producer-sprint-preparation:{sprint.Id:N}";
+        states[prepKey] = states[portfolio] with { StateKey = prepKey, Payload = JsonSerializer.SerializeToElement(
+            new SpecialistAgent.SprintPreparation("previous", "planned") { CapacityDecisionId = fixedCapacity ? Guid.NewGuid() : null }, Json) };
         int cancellations = 0, calls = 0;
+        var replans = new List<ReplanWorkSprintRequest>();
         var returned = new List<Guid>();
         PersonalTodoItem? claim = null;
         string? error = null;
@@ -132,9 +151,22 @@ public sealed class InputReviewTests
             .RegisterCapability<ReadManagementIncidents,ManagementIncidentPage>(ProjectHealthCapabilities.Incidents,(_,_)=>Task.FromResult(new ManagementIncidentPage([],null)))
             .RegisterCapability<WorkBoardListRequest,IReadOnlyList<WorkBoardSummary>>(WorkBoardCapabilities.Read,(_,_)=>Task.FromResult<IReadOnlyList<WorkBoardSummary>>([board]))
             .RegisterCapability<WorkBoardReference,IReadOnlyList<WorkSprint>>(WorkSprintCapabilities.Read,(_,_)=>Task.FromResult<IReadOnlyList<WorkSprint>>([sprint]))
-            .RegisterCapability<WorkBoardReference,WorkBoardDetail>(WorkItemCapabilities.Read,(_,_)=>Task.FromResult(new WorkBoardDetail(board, [], tickets)))
+            .RegisterCapability<WorkBoardReference,WorkBoardDetail>(WorkItemCapabilities.Read,(_,_)=>Task.FromResult(new WorkBoardDetail(board, [], missing ? [tickets[0], tickets[3], tickets[4]] : tickets)))
             .RegisterCapability<ReadWorkItemCommentsRequest,WorkItemCommentPage>(WorkItemCapabilities.ReadComments,(_,_)=>Task.FromResult(new WorkItemCommentPage([question,reply],1,100,false,1)))
             .RegisterCapability<ReadWorkOrchestrationRequest,WorkSprintExecutionResponse>(WorkOrchestrationCapabilities.Read,(_,_)=>Task.FromResult(run))
+            .RegisterCapability<ReplanWorkSprintRequest,WorkSprintExecutionResponse>(WorkManagementCapabilityNames.OrchestrationReplanV1,(r,_)=>{
+                Assert.Equal("Pending", states[$"producer-input-schedule:{board.Id:N}"].Status);
+                replans.Add(r);
+                Assert.Equal(sprint.Id, r.SprintId);
+                Assert.Equal(stage.LatestOutcome!.AttemptId, r.ExpectedAttemptId);
+                Assert.Equal(23m, r.RevisedCapacityPoints);
+                Assert.Equal($"producer-capacity:{sprint.Id:N}:planned", r.PreviousCapacityKey);
+                Assert.Contains(r.Inputs, e => e.ConsumerId == blocked.Id && e.SourceId == tickets[1].Id);
+                Assert.Contains(r.Inputs, e => e.ConsumerId == blocked.Id && e.SourceId == tickets[2].Id);
+                Assert.Contains(r.Inputs, e => e.ConsumerId == tickets[4].Id && e.SourceId == blocked.Id);
+                var added = tickets.Where(t=>t.SprintId == null).Select(t => stopped with { Id = Guid.NewGuid(),
+                    WorkItemId = t.Id, Status = "Pending", Stages = [] }).ToList();
+                return Task.FromResult(run = run with { Items = [..run.Items, ..added], Revision = run.Revision + 1 }); })
             .RegisterCapability<ControlWorkSprintExecutionRequest,WorkSprintExecutionResponse>(WorkOrchestrationCapabilities.Cancel,(r,_)=>{
                 Assert.Equal("Pending", states[$"producer-input-schedule:{board.Id:N}"].Status);
                 Assert.Equal(sprint.Id, r.SprintId);
@@ -148,7 +180,17 @@ public sealed class InputReviewTests
                 return Task.FromResult(tickets[i] = tickets[i] with { SprintId = null }); })
             .RegisterCapability<JsonElement,JsonElement>(PlatformCapabilities.LlmChatStream,async (r,ct)=>{
                 calls++;
-                var text = """{"existingPlanSufficient":true,"reason":"Both exist in the backlog","requiredInputs":[[],[0],[0],[1,2],[3]]}""";
+                var user = r.GetProperty("messages").EnumerateArray().First(m => m.GetProperty("role").GetString() == "user");
+                using var prompt = JsonDocument.Parse(user.GetProperty("text").GetString()!);
+                var order = prompt.RootElement.GetProperty("catalog").EnumerateArray()
+                    .Select(t => t.GetProperty("Identifier").GetString()).ToList();
+                int Index(int id) => order.IndexOf($"GAME-{id}");
+                int[] Row(string? id) => id switch {
+                    "GAME-12" or "GAME-13" => [Index(11)], "GAME-14" => [Index(12), Index(13)], "GAME-15" => [Index(14)], _ => [] };
+                var text = missing
+                    ? """{"existingPlanSufficient":false,"missingApprovedWork":true,"reason":"The scene and runner have no producers.","requiredInputs":[]}"""
+                    : JsonSerializer.Serialize(new { existingPlanSufficient = true, missingApprovedWork = false,
+                        reason = "Both exist in the backlog", requiredInputs = order.Select(Row) });
                 if (live)
                 {
                     using var client = TestModelEndpoint.FromEnvironment("CSWEET_INPUT")!.CreateChatClient();
@@ -191,17 +233,27 @@ public sealed class InputReviewTests
             claim = first with { Status = "Running" };
             var result = await (await Restart()).DeliverEventAsync(PersonalTodoEvents.Available,pickup,pickupId);
             Assert.True(result.Succeeded,result.Error);
+            if (missing || fixedCapacity)
+            {
+                Assert.True(error?.Contains(missing ? "approved package" : "existing capacity") == true, error);
+                Assert.Equal("Active", run.Status);
+                Assert.Empty(replans);
+                Assert.Empty(returned);
+                Assert.Equal(0, cancellations);
+                return;
+            }
             Assert.True(error == null, error);
         }
-        Assert.Equal(1,cancellations);
+        Assert.Equal(0,cancellations);
+        Assert.Single(replans);
+        Assert.Equal("Active",run.Status);
         Assert.InRange(calls,1,live ? 2 : 1);
-        Assert.Equal([blocked.Id,tickets[4].Id], returned);
+        Assert.Empty(returned);
         Assert.Equal(sprint.Id,tickets[0].SprintId);
         Assert.Equal("Completed",cards[0].Status);
-        Assert.Equal(2,cards.Count);
-        Assert.Equal(SpecialistAgent.SprintEstimationCorrelation(board.Id,"accepted",2),cards[1].CorrelationId);
+        Assert.Single(cards);
         var schedule = states[$"producer-input-schedule:{board.Id:N}"];
-        Assert.Equal("Active",schedule.Status);
+        Assert.Equal("Applied",schedule.Status);
         var edges = schedule.Payload.GetProperty("edges").Deserialize<SpecialistAgent.InputEdge[]>(Json)!;
         Assert.Contains(edges,e => e.Consumer == blocked.Id && e.Source == tickets[1].Id);
         Assert.Contains(edges,e => e.Consumer == blocked.Id && e.Source == tickets[2].Id);

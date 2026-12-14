@@ -9,7 +9,16 @@ public sealed partial class SpecialistAgent
 {
     private sealed record MissingWorkIntent(Guid SessionId, string Key, WorkRefinementRequest Request);
     private sealed record MissingWorkPublication(IReadOnlyList<Guid> ItemIds);
-    private async Task<PersonalTodoResult> RefineRemainingApprovedWorkAsync(GameProductionPlanningCycleV1 cycle,
+    private Task<PersonalTodoResult> RefineRemainingApprovedWorkAsync(GameProductionPlanningCycleV1 cycle,
+        ProducerAcceptedHandoff handoff, string basis, string reason, AgentRuntimeContext context, CancellationToken ct,
+        Func<IReadOnlyList<Guid>, Task>? onPublished = null) =>
+        RefineApprovedInputsAsync(new(cycle.WorkstreamId, cycle.TeamId, cycle.BoardId, cycle.ApprovedPackageId,
+            cycle.ApprovedPackageVersion, cycle.ApprovedPackageDigest), handoff, basis, reason, context, ct, onPublished);
+
+    private sealed record RefinementBasis(Guid WorkstreamId, Guid TeamId, Guid BoardId, Guid ApprovedPackageId,
+        int ApprovedPackageVersion, string? ApprovedPackageDigest);
+
+    private async Task<PersonalTodoResult> RefineApprovedInputsAsync(RefinementBasis cycle,
         ProducerAcceptedHandoff handoff, string basis, string reason, AgentRuntimeContext context, CancellationToken ct,
         Func<IReadOnlyList<Guid>, Task>? onPublished = null)
     {
@@ -26,13 +35,14 @@ public sealed partial class SpecialistAgent
                 var revision = document.Revisions.Single(r => r.Id == member.AcceptedRevisionId && r.Status == "Accepted");
                 members.Add(new(document.Id, revision.Id, member.RequiredDocumentType, revision.ContentSha256));
             }
-            if (ArtifactPackageDigestCalculator.Calculate(package.Id, package.Version, members) != cycle.ApprovedPackageDigest) throw new InvalidOperationException("The current package does not match the accepted planning basis.");
+            var digest = ArtifactPackageDigestCalculator.Calculate(package.Id, package.Version, members);
+            if (cycle.ApprovedPackageDigest != null && digest != cycle.ApprovedPackageDigest) throw new InvalidOperationException("The current package does not match the accepted planning basis.");
             var input = new WorkRefinementRequest(cycle.WorkstreamId, cycle.BoardId, reason,
                 new(handoff.ArtifactId, handoff.AcceptedRevisionId, handoff.RevisionDigest),
                 [new("Epic", VideoGameWorkItemTypeKeys.Milestone, false, null), new("Story", VideoGameWorkItemTypeKeys.Feature, false, "Epic"),
                  new("Task", VideoGameWorkItemTypeKeys.Task, true, "Story")],
                 CoverageRoleCatalog(roster).Select(r => new WorkRefinementRole(r.RoleKey, ProposalDeliveryKind(r.RoleKey), "specialist-execution")).ToArray(),
-                ["Preserve the current approved outcomes, constraints and exclusions. This amendment adds delivery work; it grants no new product scope."]) { Package = new(package.Id, package.Version, cycle.ApprovedPackageDigest, DateTimeOffset.UtcNow, members) };
+                ["Preserve the current approved outcomes, constraints and exclusions. This amendment adds delivery work; it grants no new product scope."]) { Package = new(package.Id, package.Version, digest, DateTimeOffset.UtcNow, members) };
             var artifact = CollaborationActions.WithDocuments(new(ScopedWorkRefinement.RequestType, "1.0", key, 1, true, JsonSerializer.SerializeToElement(input)),
                 members.Select(m => new CollaborationDocumentReference(m.ArtifactId, m.AcceptedRevisionId, m.Sha256))
                     .Append(new(handoff.ArtifactId, handoff.AcceptedRevisionId, handoff.RevisionDigest)).Distinct().ToArray());
