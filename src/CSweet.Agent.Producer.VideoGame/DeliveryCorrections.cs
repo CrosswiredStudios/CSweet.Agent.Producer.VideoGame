@@ -1,3 +1,4 @@
+using System.Text.Json;
 using CSweet.Agent.SDK;
 using CSweet.WorkManagement.Contracts;
 using CrosswiredStudios.VideoGame.AgentKit;
@@ -38,7 +39,7 @@ public sealed partial class SpecialistAgent
 
     // A paused ancestor must not starve the actionable leaf of a retained
     // correction chain. Reuse the manager's exact binding after an upgrade.
-    private static async Task<bool> ResumeAssignedRepairAsync(Guid project, AgentRuntimeContext context, CancellationToken ct)
+    private async Task<bool> ResumeAssignedRepairAsync(Guid project, AgentRuntimeContext context, CancellationToken ct)
     {
         if (!Guid.TryParse(context.Identity?.EmployeeId, out var manager)) return false;
         var plans = (await ReadProjectDeliveryHistoryAsync(project, context, ct))
@@ -59,6 +60,19 @@ public sealed partial class SpecialistAgent
                 return true;
             }
             if (next.Status is not ("Draft" or "Active")) continue;
+            // An older installation may already have consumed the decision event.
+            if (next.Status == "Active" && tasks is [var repair] &&
+                parent.Executions.Any(e => e.Id == correction.ExecutionId && e.BlockedReason == FailedRestore))
+            {
+                var decisions = await context.Platform.ReadDecisionsAsync(new(WorkstreamId: project), ct);
+                var match = decisions.Where(d => d.Status == DecisionStatuses.Decided &&
+                    d.RequestedByOrganizationUserId == manager && d.SupersededByDecisionId == null &&
+                    d.TypeKey == "video-game.management-direction.v1" && d.TypeData is { ValueKind: JsonValueKind.Object } data &&
+                    data.TryGetProperty("facts", out var facts) && facts.ValueKind == JsonValueKind.Object &&
+                    facts.TryGetProperty("workItemId", out var id) && id.ValueKind == JsonValueKind.String &&
+                    id.TryGetGuid(out var itemId) && itemId == repair).OrderByDescending(d => d.UpdatedAt).FirstOrDefault();
+                if (match != null && await ContinueStoppedDecisionAsync(match.Id, project, context, ct)) return true;
+            }
             if (next.Status == "Draft")
             {
                 if (correction.Status != "Assigned")
