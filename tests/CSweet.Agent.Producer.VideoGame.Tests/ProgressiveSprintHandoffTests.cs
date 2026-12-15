@@ -161,9 +161,11 @@ public sealed partial class ProgressivePlanningTests
             var item = root with { Id = Guid.NewGuid(), CorrelationId = r.CorrelationId, Status = "Ready", WorkContext = r.WorkContext }; todos.Add(item); return Task.FromResult(item); });
         f.Runtime.RegisterCapability<TeamRepositoryOptionsRequest, IReadOnlyList<TeamRepositoryOption>>(SourceControlCapabilities.TeamRepositoryOptions, (_, _) => Task.FromResult<IReadOnlyList<TeamRepositoryOption>>([new(repository, "Game", "InternalGit", "game", "main", "PullRequest")]));
         f.Runtime.RegisterCapability<FinalizeWorkItemDeliveryRequest, WorkItem>(WorkItemCapabilities.FinalizeDelivery, (r, _) => Task.FromResult(Update(r.ItemId, x => x with { Delivery = r.Delivery })));
+        f.Runtime.RegisterCapability<ReadProjectPipeline, ProjectPipelineSnapshot>(ProjectPipelineCapabilities.Read, (r, _) =>
+            Task.FromResult(new ProjectPipelineSnapshot(r.WorkstreamId, [], [], null, null, null, 0)));
         f.Runtime.RegisterCapability<StartWorkSprintExecutionRequest, WorkSprintPreflightResult>(WorkOrchestrationCapabilities.Preflight, (_, _) => {
             preflights++; Assert.All(f.Items.Where(x => x.SprintId == sprints[1].Id), x => Assert.NotNull(x.Delivery));
-            return Task.FromResult(new WorkSprintPreflightResult(preflightValid, board.Id, sprints[1].Id, null, preflightValid ? [] : [new("gate.pending", "Readiness changed.")])); });
+            return Task.FromResult(new WorkSprintPreflightResult(preflightValid, board.Id, sprints[1].Id, null, preflightValid ? [] : [new(documentOnly ? "gate.pending" : "item.pipeline_readiness", "Readiness changed.")])); });
         f.Runtime.RegisterCapability<StartWorkSprintExecutionRequest, WorkSprintExecutionResponse>(WorkOrchestrationCapabilities.Start, (_, _) => {
             starts++; sprints[1] = sprints[1] with { Status = "Active" }; return Task.FromResult(JsonSerializer.Deserialize<WorkSprintExecutionResponse>("{}")! with { Status = "Active" }); });
         var preview = !pendingAuthority && !verify;
@@ -219,7 +221,10 @@ public sealed partial class ProgressivePlanningTests
         var readiness = Assert.Single(todos, x => x.CorrelationId!.StartsWith("producer-readiness:"));
         Assert.Equal(documentOnly?0:1, qaConsults); // Adaptive structure is local validation; the legacy protocol remains compatible.
         Assert.Single(f.Items, x => x.SprintId == sprints[1].Id); Assert.Equal(0, starts);
-        await new SpecialistAgent().HandlePersonalTodoAsync(readiness, f.Runtime.CreateContext(), default); Assert.Equal(0, starts);
+        var held = await new SpecialistAgent().HandlePersonalTodoAsync(readiness, f.Runtime.CreateContext(), default);
+        Assert.Equal(0, starts);
+        if (documentOnly) Assert.Null(held.Dependency);
+        else Assert.Equal(new PersonalTodoDependency(ProjectPipelineCapabilities.Changed, readiness.WorkContext!.WorkstreamId!.Value, "missing"), held.Dependency);
         if (documentOnly && verify)
         {
             var snapshot = roster;

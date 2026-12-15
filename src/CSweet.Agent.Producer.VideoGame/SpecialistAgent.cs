@@ -1735,9 +1735,21 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase, IPerson
         var start = new StartWorkSprintExecutionRequest(boardId, sprintId, sprint.Revision,
             $"producer-readiness:{sprintId:N}:{sprint.Revision}");
         var preflight = await context.Platform.Work.PreflightSprintAsync(start, cancellationToken);
+        PersonalTodoDependency? dependency = null;
+        if (!preflight.IsValid && preflight.Errors.Any(x => x.Code == "item.pipeline_readiness"))
+        {
+            var snapshot = await context.Platform.Pipelines.ReadAsync(project, cancellationToken);
+            var latest = snapshot.Definitions.OrderByDescending(p => p.Revision).FirstOrDefault();
+            // Activation can race preflight. Never start from the event or snapshot alone.
+            if (latest?.Status == "Active" || snapshot.Readiness?.Status == "SourceOnly")
+                preflight = await context.Platform.Work.PreflightSprintAsync(start, cancellationToken);
+            if (preflight.Errors.Any(x => x.Code == "item.pipeline_readiness"))
+                dependency = new(ProjectPipelineCapabilities.Changed, project,
+                    latest == null ? "missing" : $"{latest.Revision}:{latest.Status}");
+        }
         if (!preflight.IsValid)
             return PersonalTodoResult.WaitingUntil(DateTimeOffset.UtcNow.Add(CoordinationReviewDelay),
-                "Sprint preflight is waiting: " + string.Join("; ", preflight.Errors.Select(x => x.Message)));
+                "Sprint preflight is waiting: " + string.Join("; ", preflight.Errors.Select(x => x.Message)), null, dependency);
         if (preparation?.CapacityDecisionId is Guid selectedDirection && !await CapacityDirectionCurrentAsync(selectedDirection,
             preparation.CapacityDecisionRevision, project, context, cancellationToken))
             return PersonalTodoResult.WaitingUntil(DateTimeOffset.UtcNow.Add(CoordinationReviewDelay),
