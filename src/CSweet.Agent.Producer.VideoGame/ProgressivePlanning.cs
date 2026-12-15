@@ -200,6 +200,48 @@ public sealed partial class SpecialistAgent
     internal static IEnumerable<Guid> StoryScopeIds(WorkDeliveryPlanResponse plan) =>
         (plan.Scopes ?? []).Where(s => s.Scope == WorkExecutionScopes.Story && s.ItemId.HasValue).Select(s => s.ItemId!.Value);
 
+    // An in-flight release is not acceptance. It only permits a disjoint successor
+    // whose own dependency closure does not consume any pending result.
+    private static bool IndependentDuringValidation(string key, IReadOnlyList<GameProposedWorkItemV1> outline,
+        IReadOnlyList<string> detailed, IReadOnlyList<WorkItem> items, IReadOnlyList<WorkDeliveryPlanResponse> plans,
+        Guid boardId, bool adaptive)
+    {
+        var pending = plans.Where(p => p.Status is not ("Completed" or "Cancelled")).ToArray();
+        if (pending.Length == 0 || pending.Any(p => !HierarchicalProjectDelivery.IsValidatingRelease(p, boardId)))
+            return false;
+        var published = ProgressivePublishedItems(items, outline.Select(t => t.ProposalKey).ToHashSet());
+        var byKey = outline.ToDictionary(x => x.ProposalKey);
+        var held = new HashSet<string>();
+        foreach (var prior in detailed)
+        {
+            if (!byKey.TryGetValue(prior, out var story) || story.ParentProposalKey is not { } parent ||
+                !published.TryGetValue(parent, out var epic) || !published.TryGetValue(prior, out var container)) return false;
+            var covered = plans.Where(p => p.EpicItemIds.Contains(epic.Id) &&
+                (!adaptive || StoryScopeIds(p).Contains(container.Id))).ToArray();
+            if (covered.Any(p => p.Status == "Completed")) continue;
+            if (!covered.Any(pending.Contains)) return false;
+            held.Add(prior);
+            held.Add(parent);
+            foreach (var task in outline.Where(t => t.ParentProposalKey == prior))
+            {
+                if (!published.TryGetValue(task.ProposalKey, out var completed) ||
+                    completed.Status is not ("Done" or "Completed")) return false;
+                held.Add(task.ProposalKey);
+            }
+        }
+        if (held.Count == 0) return false;
+        var seen = new HashSet<string>();
+        var queue = new Queue<string>(outline.Where(t => t.ParentProposalKey == key).Select(t => t.ProposalKey).Prepend(key));
+        while (queue.TryDequeue(out var candidate))
+        {
+            if (!seen.Add(candidate)) continue;
+            if (held.Contains(candidate) || !byKey.TryGetValue(candidate, out var item)) return false;
+            if (item.ParentProposalKey != null) queue.Enqueue(item.ParentProposalKey);
+            foreach (var dependency in item.DependencyProposalKeys) queue.Enqueue(dependency);
+        }
+        return true;
+    }
+
     internal static IReadOnlyList<GameProposedWorkItemV1> SuccessorCandidates(IReadOnlyList<GameProposedWorkItemV1> items, IReadOnlySet<string> assumed)
     {
         var epics = items.Where(x => x.WorkItemTypeKey == VideoGameWorkItemTypeKeys.Milestone).ToArray();
@@ -330,6 +372,14 @@ public sealed partial class SpecialistAgent
                     // again with the reason. A failure on already admitted work still reports a defect below.
                     return RetryStory(progress, invalid.Message, "The returned Story did not pass validation: ");
                 }
+                if (!evidence.Adaptive && progress.PendingStoryKey is string proposed && progress.DetailedStoryKeys.Count > 0)
+                {
+                    var latest = await context.Platform.Work.ReadBoardAsync(boardId, token);
+                    var history = await ReadProjectDeliveryHistoryAsync(cycle.WorkstreamId, context, token);
+                    if (!HasAcceptedProgressiveIncrements(current.DeliveryItems, progress.DetailedStoryKeys, latest.Items, history) &&
+                        !IndependentDuringValidation(proposed, current.DeliveryItems, progress.DetailedStoryKeys, latest.Items, history, boardId, false))
+                        return new(progress, Waiting: "The current increment still requires acceptance before this Story can proceed.");
+                }
                 if (evidence.Adaptive && progress.PendingStoryKey is string pending && review != null)
                 {
                     var prior = progress.DetailedStoryKeys.ToHashSet();
@@ -346,7 +396,8 @@ public sealed partial class SpecialistAgent
                         returnedDraft = returnedDraft with { RevisionRequest = planningRequest.Deserialize<ProgressiveRequest>(ProgressiveJson) };
                     var decision = await review(progress, eligible, liveBoard, livePlans, liveSprints, returnedDraft);
                     if (decision.Disposition == "wait") return new(progress, Waiting: decision.Guidance) { Dependency = decision.Dependency };
-                    if (prior.Count > 0 && !HasAcceptedProgressiveIncrements(priorPlan, prior.ToArray(), liveBoard.Items, livePlans, true))
+                    if (prior.Count > 0 && !HasAcceptedProgressiveIncrements(priorPlan, prior.ToArray(), liveBoard.Items, livePlans, true) &&
+                        !IndependentDuringValidation(pending, current.DeliveryItems, prior.ToArray(), liveBoard.Items, livePlans, boardId, true))
                         return new(progress, Waiting: "The provisional Story still needs its prerequisite acceptance.");
                     if (decision.Story == pending && !decision.KeepDraft)
                     {
@@ -387,7 +438,7 @@ public sealed partial class SpecialistAgent
             var leaves = current.DeliveryItems.Where(x => !IsScopeContainer(x)).ToArray();
             // A prerequisite sprint can finish while this Story still has unscheduled work.
             // Reconcile that same immutable proposal; aggregate acceptance only gates the NEXT Story.
-            var plans = evidence.Adaptive ? await context.Platform.Work.ReadDeliveryPlansAsync(new(cycle.WorkstreamId), token) : [];
+            var plans = await ReadProjectDeliveryHistoryAsync(cycle.WorkstreamId, context, token);
             var sprints = evidence.Adaptive || progress.ScheduledSprintSequence.HasValue ? await context.Platform.Work.ListSprintsAsync(boardId, token) : [];
             var detailed = progress.DetailedStoryKeys.ToHashSet();
             var candidates = evidence.Adaptive ? OwnershipCandidates(SuccessorCandidates(current.DeliveryItems, detailed), current.DeliveryItems, ownership) : [];
@@ -409,14 +460,20 @@ public sealed partial class SpecialistAgent
             }
             var tasksDone = leaves.All(x => published.TryGetValue(x.ProposalKey, out var item) && item.Status is "Done" or "Completed");
             var accepted = tasksDone && (leaves.Length == 0 || HasAcceptedProgressiveIncrements(current.DeliveryItems, progress.DetailedStoryKeys, board.Items,
-                evidence.Adaptive ? plans : await context.Platform.Work.ReadDeliveryPlansAsync(new(cycle.WorkstreamId), token), evidence.Adaptive));
-            if (!accepted && !evidence.Adaptive)
+                plans, evidence.Adaptive));
+            bool Independent(string story) => tasksDone && IndependentDuringValidation(story, current.DeliveryItems,
+                progress.DetailedStoryKeys, board.Items, plans, boardId, evidence.Adaptive);
+            var eligibleOutline = accepted || evidence.Adaptive ? outline.DeliveryItems :
+                outline.DeliveryItems.Where(t => t.WorkItemTypeKey == VideoGameWorkItemTypeKeys.Milestone ||
+                    detailed.Contains(t.ProposalKey) || Independent(t.ProposalKey)).ToArray();
+            if (!accepted && !evidence.Adaptive && !eligibleOutline.Any(t =>
+                t.WorkItemTypeKey != VideoGameWorkItemTypeKeys.Milestone && !detailed.Contains(t.ProposalKey)))
                 return new(progress, Waiting: "The increment awaits execution and independent aggregate acceptance.");
             if (assessment?.Dependency is not null) return new(progress, Waiting: assessment.Guidance) { Dependency = assessment.Dependency };
             if (!accepted && assessment?.DraftAhead == false) return new(progress, Waiting: "The Producer deferred speculative planning until the current uncertainty is resolved.");
             if (assessment?.Disposition is "refine" or "wait")
                 return new(progress, Waiting: assessment.Guidance);
-            var next = evidence.Adaptive ? assessment is null ? candidates.FirstOrDefault()?.ProposalKey : assessment.Story : NextProgressiveStory(outline.DeliveryItems, detailed, detailed);
+            var next = evidence.Adaptive ? assessment is null ? candidates.FirstOrDefault()?.ProposalKey : assessment.Story : NextProgressiveStory(eligibleOutline, detailed, detailed);
             if (next is null)
             {
                 if (!accepted) return new(progress, Waiting: "The final planned increment awaits independent acceptance.");
@@ -432,6 +489,7 @@ public sealed partial class SpecialistAgent
             }
             if (evidence.Adaptive && !candidates.Any(c => c.ProposalKey == next))
                 return new(progress, Waiting: "The selected scope has an unresolved planning responsibility. Gabriel and Victor are reconciling it; independent work remains eligible.");
+            var canSchedule = accepted || Independent(next);
             var direction = directionReview?.ReviewedDirectionsDigest ?? evidence.DirectionsDigest;
             Task<AgentCoordinationSession> RequestStoryAsync(string storyKey, string draftBasis)
             {
@@ -508,7 +566,7 @@ public sealed partial class SpecialistAgent
                 assessment?.RevisionSource?.SessionId != draft &&
                 (progress.DraftBasis == basis || assessment?.KeepDraft == true && progress.DraftBasis != null))
             {
-                if (!accepted) return new(progress, Waiting: "The next Story is provisional while the current increment is running.");
+                if (!canSchedule) return new(progress, Waiting: "The next Story is provisional while the current increment is running.");
                 return new(progress with { RefinementSessionId = draft, PendingStoryKey = next, AdmissionReviewBasis = assessment?.Basis, DraftStoryKey = null,
                     DraftBasis = null, DraftSessionId = null, AcceptedBases = new Dictionary<string,string>(progress.AcceptedBases) { [next] = progress.DraftBasis! } }, Waiting: "Prerequisites have independent acceptance. Recheck the provisional proposal before publishing.") { OwnNextStep = true };
             }
@@ -516,7 +574,7 @@ public sealed partial class SpecialistAgent
                 progress.DraftSessionId == source.SessionId && RecordReturn(ref progress, source, assessment) is { } stopDraft)
                 return stopDraft;
             var session = await RequestStoryAsync(next, basis);
-            if (!accepted)
+            if (!canSchedule)
                 return new(progress with { DraftStoryKey = next, DraftBasis = basis, DraftDirection = direction, DraftSessionId = session.Id },
                     Waiting: "The next Story is being drafted against the current increment. It has no scheduled or executable work.");
             return new(progress with { RefinementSessionId = session.Id, PendingStoryKey = next, AdmissionReviewBasis = assessment?.Basis, AcceptedBases = evidence.Adaptive ? new Dictionary<string,string>(progress.AcceptedBases) { [next] = basis } : progress.AcceptedBases }, Waiting:

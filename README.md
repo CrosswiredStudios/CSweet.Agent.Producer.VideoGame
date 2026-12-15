@@ -1,6 +1,6 @@
-# Producer 6.27.1
+# Producer 6.28.1
 
-Planning reviews distinguish required inputs from named downstream consumers. Repeated returns trigger a wider review of ticket ownership. An upgraded Producer checks unfinished work against the revised review policy. [Release notes](releases/6.27.1.md)
+The Producer can request provisional estimates during an active sprint and recheck the scope after completion. [Release notes](releases/6.28.1.md)
 
 Gabriel uses the team-scoped `work.orchestration.replan.v1` capability to add reviewed prerequisites to an active sprint. The board manager needs scope authority and separate capacity authority for an increase. The original ticket retains its attempt history and resumes after its inputs finish. [Release notes](releases/6.27.0.md)
 

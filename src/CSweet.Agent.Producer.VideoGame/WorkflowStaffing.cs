@@ -65,7 +65,8 @@ public sealed partial class SpecialistAgent
                     var plans = await ReadProjectDeliveryHistoryAsync(project, context, token);
                     // A correction already has authoritative delivery and staffing bindings.
                     // Rebuilding the original increment would select completed siblings as well.
-                    var pinned = plans.Where(p => p.Status is "Active" or "Paused" or "Draft").ToArray();
+                    var validating = plans.Where(p => HierarchicalProjectDelivery.IsValidatingRelease(p, board.Id)).ToArray();
+                    var pinned = plans.Except(validating).Where(p => p.Status is "Active" or "Paused" or "Draft").ToArray();
                     if (pinned.Length > 1 && HasBoundCorrectiveScope(detail, pinned, readinessSprintId)) return null;
                     if (cycle.AdaptivePlanning)
                     {
@@ -101,11 +102,11 @@ public sealed partial class SpecialistAgent
                     var accepted = plans.Where(plan => plan.Status == "Completed").SelectMany(plan => plan.EpicItemIds).ToHashSet();
                     // Reconcile the pinned active increment, including while aggregate acceptance
                     // runs after sprint completion. Deferred release work is a separate scope.
-                    var active = plans.Where(plan => plan.Status is "Active" or "Paused").ToArray();
+                    var active = plans.Except(validating).Where(plan => plan.Status is "Active" or "Paused").ToArray();
                     if (active.Length > 1) return "Multiple active delivery plans require explicit manager reconciliation.";
                     var increments = active.SingleOrDefault()?.EpicItemIds.ToArray() ??
                         DetailedIncrementEpicIds(detail.Items.Where(item => item.ProposalProvenance is not null).ToArray())
-                            .Where(id => !accepted.Contains(id)).ToArray();
+                            .Where(id => !accepted.Contains(id) && !validating.Any(p => p.EpicItemIds.Contains(id))).ToArray();
                     if (increments.Length == 0) return "The scope outline is published; the current increment's executable briefs are pending.";
                     await HierarchicalProjectDelivery.PrepareIncrementAsync(project, board.Id, manager, roster,
                         repository?.RepositoryId ?? Guid.Empty, repository?.DefaultBranch ?? "", profileDigest, false, increments, context, token);

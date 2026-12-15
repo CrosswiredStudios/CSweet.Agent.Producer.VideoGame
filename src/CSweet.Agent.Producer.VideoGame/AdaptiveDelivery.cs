@@ -334,7 +334,7 @@ public sealed partial class SpecialistAgent
     private static IEnumerable<Guid> SchedulingInputs(WorkItem item) =>
         (item.Planning?.DependencyItemIds ?? []).Union(item.Delivery?.DependencyItemIds ?? []);
 
-    internal static IReadOnlyList<WorkItem> EligibleCandidateScope(IReadOnlyList<WorkItem> candidates, IReadOnlyList<WorkItem> allItems, bool estimationOnly = false)
+    internal static IReadOnlyList<WorkItem> EligibleCandidateScope(IReadOnlyList<WorkItem> candidates, IReadOnlyList<WorkItem> allItems, bool estimationOnly = false, Guid? anticipatedSprint = null)
     {
         var completed = allItems.Where(x => x.Status.Equals("Done", StringComparison.OrdinalIgnoreCase) ||
             x.Status.Equals("Completed", StringComparison.OrdinalIgnoreCase)).Select(x => x.Id).ToHashSet();
@@ -342,7 +342,9 @@ public sealed partial class SpecialistAgent
         while (true)
         {
             var ids = eligible.Select(x => x.Id).ToHashSet();
-            var removed = eligible.RemoveAll(x => SchedulingInputs(x).Any(id => !completed.Contains(id) && !ids.Contains(id)));
+            var removed = eligible.RemoveAll(x => SchedulingInputs(x).Any(id => !completed.Contains(id) && !ids.Contains(id) &&
+                !(estimationOnly && anticipatedSprint.HasValue && allItems.Any(t => t.Id == id &&
+                    t.SprintId == anticipatedSprint && t.Status is not ("Blocked" or "Cancelled")))));
             if (removed == 0) return eligible;
         }
     }

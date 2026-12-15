@@ -409,6 +409,11 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase
                 risks.AddRange(BuildMetricRisks(workstream.Name, metrics));
 
                 var sprints = await context.Platform.Work.ListSprintsAsync(board.Id, planningToken);
+                if (sprints.FirstOrDefault(x => x.Status == "Active") is { } active &&
+                    accepted?.Payload.PlanningCycles.TryGetValue(workstream.Id, out var liveCycle) == true &&
+                    liveCycle.BoardId == board.Id && liveCycle.WorkstreamId == workstream.Id &&
+                    review.Reason is AgentAttentionReasons.Periodic or WorkstreamEventNames.ExecutionChangedV1 or "configuration.changed")
+                    await PrepareSuccessorAsync(accepted.Payload, liveCycle, active.Id, context, planningToken);
                 if (!sprints.Any(x => x.Status.Equals("Active", StringComparison.OrdinalIgnoreCase)))
                 {
                     var planned = PlannedSprint(sprints);
@@ -541,6 +546,15 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase
             message.Data.Deserialize<GenericResourceEvent>(JsonSerializerOptions.Web) is { AggregateType: "Sprint", Context.WorkstreamId: Guid projectId,
                 Context.BoardId: Guid boardId } sprintChange)
         {
+            if (sprintChange.Action == "started")
+            {
+                var portfolio = await context.Platform.ReadOperatingStateAsync<ProducerOperatingState>(
+                    ProjectStateKeys.Portfolio("producer"), cancellationToken);
+                if (portfolio?.Payload.PlanningCycles.TryGetValue(projectId, out var cycle) == true &&
+                    cycle.BoardId == boardId && cycle.WorkstreamId == projectId)
+                    await PrepareSuccessorAsync(portfolio.Payload, cycle, sprintChange.AggregateId, context, cancellationToken);
+                return;
+            }
             var stored = await context.Platform.ReadOperatingStateAsync<ReviewReceipt>($"game-sprint-review-v2:{projectId:N}:{sprintChange.AggregateId:N}", cancellationToken);
             if (stored != null && (await context.Platform.Work.ListBoardsAsync(cancellationToken: cancellationToken)).Any(b =>
                 b.Id == boardId && b.WorkstreamId == projectId && !b.IsArchived && b.ManagerOrganizationUserId.ToString() == context.Identity?.EmployeeId))
@@ -1347,22 +1361,8 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase
             var teammate = roster.Members.SingleOrDefault(x => x.AgentInstallationId == installationId);
             if (teammate is null)
                 return PersonalTodoResult.WaitingUntil(DateTimeOffset.UtcNow.Add(CoordinationReviewDelay), $"The selected {role} installation is no longer on the current roster.");
-            var effortBasis = ProducerPolicyFingerprint.Digest(JsonSerializer.Serialize(new {
-                boardId, role, installationId, sequence, teamId,
-                items = group.OrderBy(x => x.Id).Select(x => {
-                    var author = PrimaryExecutionAssignment(x)!;
-                    return new { x.Id, x.Description, author.OrganizationUserId, author.Requirements,
-                        author.SelectionEvidence!.ProfileDefinitionDigest, author.SelectionEvidence.MatchedSpecializationKeys };
-                })
-            }));
-            var requestFingerprint = ProducerPolicyFingerprint.Digest(JsonSerializer.Serialize(new { boardId, role, installationId,
-                sequence, planningRevision, planningDigest, effortBasis, contract = WorkPlanningJudgments.AssessmentContract,
-                direction = capacityDirection is null ? null : new { capacityDirection.Id, capacityDirection.Revision, capacityDirection.Status },
-                items = group.OrderBy(x => x.Id).Select(x => new { x.Id, x.PlanningRevision }) }));
-            var estimationCandidates = group.Select(ToSprintCandidate).OrderBy(x => x.WorkItemId).ToList();
-            var estimateRequest = new GameRoleEstimateCapacityRequestV1(boardId, role,
-                planningRevision, planningDigest, estimationCandidates, requestFingerprint);
-            var requestPayload = CapacityEstimatePayload(estimateRequest, capacityDirection, effortBasis);
+            var (requestFingerprint, requestPayload) = EstimateRequest(boardId, teamId, sequence, planningRevision,
+                planningDigest, role, installationId, group, capacityDirection);
             if(installationId?.ToString()==context.InstallationId)
             {
                 var payload=requestPayload;
@@ -1379,15 +1379,8 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase
             if (partner is null)
                 return PersonalTodoResult.WaitingUntil(DateTimeOffset.UtcNow.Add(CoordinationReviewDelay),
                     "Waiting for an available estimate-review partner for the Producer-owned work.");
-            var estimateScope = "estimate:" + requestFingerprint + ":" + partner.AgentInstallationId?.ToString("N");
-            var estimateAttempt = await ReadRegenerationAsync(estimateScope, context, cancellationToken);
-            var session = await EnsureTypedBoardSessionAsync(partner, boardId,
-                $"{role} sprint effort estimate",
-                "Estimate technical effort for the assigned items, with confidence, assumptions and concrete prerequisites.",
-                ["Every requested item has a role-owned estimate.", "Planning revision and digest match.",
-                    "Any technical impediments are explicit."],
-                "video-game.production.role-estimate-request.v1", requestFingerprint, requestPayload,
-                $"producer-estimation-session:{requestFingerprint}:{partner.AgentInstallationId:N}" + RegenerationSuffix(estimateAttempt), context, cancellationToken);
+            var (estimateScope, estimateAttempt, session) = await RequestEstimateAsync(partner, boardId, role,
+                requestFingerprint, requestPayload, context, cancellationToken);
             if (session.Status is AgentCoordinationStatuses.Blocked or "Failed")
             {
                 // A failed estimate request used to be reported as pending and polled forever.
