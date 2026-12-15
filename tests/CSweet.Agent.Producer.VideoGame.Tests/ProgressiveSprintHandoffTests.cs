@@ -1,6 +1,7 @@
 using System.Text.Json;
 using CSweet.Agent.SDK.VideoGame.Contracts;
 using CSweet.Agent.SDK;
+using CSweet.Agent.Testing;
 using CSweet.WorkManagement.Contracts;
 
 namespace CSweet.Agent.Producer.VideoGame.Tests;
@@ -9,15 +10,16 @@ public sealed partial class ProgressivePlanningTests
 {
     // One retained board, proposal, planning commitment and sprint history across
     // acceptance, recovery, refinement, estimates, QA readiness and real agent start callbacks.
-    [Theory]
+    [Theory, Trait("Category", "AgentHarness")]
+    [InlineData(false, false, false, false, true)]
     [InlineData(false, false, false, false)]
     [InlineData(true, false, false, false)]
     [InlineData(false, true, false, false)]
     [InlineData(false, true, true, false)]
     [InlineData(false, true, false, true)]
-    public async Task Accepted_increment_recovers_planning_and_starts_successor_once_across_restart_and_duplicate_wakes(bool pendingAuthority, bool documentOnly, bool verify, bool availabilityChanges)
+    public async Task Accepted_increment_recovers_planning_and_starts_successor_once_across_restart_and_duplicate_wakes(bool pendingAuthority, bool documentOnly, bool verify, bool availabilityChanges, bool independent = false)
     {
-        var f = new Fixture();
+        var f = new Fixture(independent: independent);
         var initial = await f.Advance(null); f.CompleteRefinement();
         var refined = await f.Advance(initial.Progress);
         await Publish(f.Roster);
@@ -61,7 +63,23 @@ public sealed partial class ProgressivePlanningTests
                 f.Runtime.CreateContext(), default, progressiveContinuation: continuation);
         }
         await Discover(); Assert.Equal(0, requeues); // Tasks complete does not mean accepted.
-        f.Plans[0] = plan with { Status = "Completed" };
+        var story = f.Items.Single(x => x.Kind == "Story" && x.ProposalProvenance?.ProposalItemKey == "playable");
+        var b = f.Cycle.BoardId;
+        var release = JsonSerializer.Deserialize<WorkDeliveryExecutionResponse>("{}")! with {
+            Id = Guid.NewGuid(), Scope = "Release", BoardId = b, Status = "WaitingForEvidence",
+            CurrentStageKey = "build-readiness", Candidate = JsonSerializer.Deserialize<WorkDeliveryCandidate>("{}")! };
+        var validating = plan with {
+            WorkstreamId = f.Cycle.WorkstreamId,
+            Scopes = [new("Story", story.Id, b, 1, [], new(["A"], ["B"]), []),
+                new("Release", null, b, 1, [], new(["A"], ["B"]), [])],
+            Executions = [release with { Scope = "Story", ItemId = story.Id, Id = Guid.NewGuid(), Status = "Completed" }, release] };
+        f.Plans[0] = validating;
+        if (!independent)
+        {
+            Assert.NotNull((await f.Advance(progress)).Waiting);
+            Assert.Single(f.Starts);
+            f.Plans[0] = plan with { Status = "Completed" };
+        }
         await Discover(); await Discover(); Assert.Equal(1, requeues);
         // Another crash cannot reset its budget just because the same acceptance event replays.
         todos[0] = todos[0] with { Status = "Blocked", Revision = 12 };
@@ -148,6 +166,32 @@ public sealed partial class ProgressivePlanningTests
             return Task.FromResult(new WorkSprintPreflightResult(preflightValid, board.Id, sprints[1].Id, null, preflightValid ? [] : [new("gate.pending", "Readiness changed.")])); });
         f.Runtime.RegisterCapability<StartWorkSprintExecutionRequest, WorkSprintExecutionResponse>(WorkOrchestrationCapabilities.Start, (_, _) => {
             starts++; sprints[1] = sprints[1] with { Status = "Active" }; return Task.FromResult(JsonSerializer.Deserialize<WorkSprintExecutionResponse>("{}")! with { Status = "Active" }); });
+        var preview = !pendingAuthority && !verify;
+        if (preview)
+        {
+            sprints[0] = sprint1 with { Status = "Active" };
+            var candidate = f.Items.Single(t => t.ProposalProvenance?.ProposalItemKey == task.ProposalKey);
+            Update(candidate.Id, t => t with { Status = "Ready" });
+            var started = new GenericResourceEvent(Guid.NewGuid(), now,
+                new(Guid.NewGuid(), f.Cycle.WorkstreamId, f.Cycle.TeamId, board.Id, null, null, null, Guid.NewGuid(), null, null),
+                "Sprint", sprint1.Id, 1, "work-sprint", "started", JsonSerializer.SerializeToElement(new { }));
+            for (int replay = 0; replay < 2; replay++)
+            {
+                var host = new AgentTestHost(new SpecialistAgent(), f.Runtime,
+                    new(manager.EmployeeId, "Producer", null, null, null, [], null, null, null),
+                    installationId: manager.AgentInstallationId.ToString()!);
+                var result = await host.DeliverEventAsync(WorkstreamEventNames.SprintChangedV1, started, started.EventId);
+                Assert.True(result.Succeeded, result.Error);
+                Assert.Single(sessions);
+                Assert.Single(sprints);
+                Assert.Equal(0, starts);
+                Assert.Null(f.Items.Single(t => t.Id == candidate.Id).SprintId);
+                Assert.Equal(candidate.EstimatePoints, f.Items.Single(t => t.Id == candidate.Id).EstimatePoints);
+            }
+            sprints[0] = sprint1;
+            if (availabilityChanges)
+                Update(candidate.Id, t => t with { PlanningRevision = t.PlanningRevision + 1 });
+        }
         await SpecialistAgent.EnsureDraftSprintAsync(board.Id, "reconciled", f.Runtime.CreateContext(), default);
         var estimate = root with { CorrelationId = SpecialistAgent.SprintEstimationCorrelation(board.Id, "reconciled", 2),
             WorkContext = new(f.Cycle.WorkstreamId, f.Cycle.TeamId, board.Id, SourceFingerprint: "reconciled") };
@@ -170,9 +214,11 @@ public sealed partial class ProgressivePlanningTests
             roster = completeTeam with { Revision = roster.Revision + 1 };
         }
         await new SpecialistAgent().HandlePersonalTodoAsync(estimate, f.Runtime.CreateContext(), default);
-        var readiness = Assert.Single(todos.Where(x => x.CorrelationId!.StartsWith("producer-readiness:")));
+        if (preview)
+            Assert.Equal(availabilityChanges ? 2 : 1, sessions.Count(s => s.Key.StartsWith("producer-estimation-session:")));
+        var readiness = Assert.Single(todos, x => x.CorrelationId!.StartsWith("producer-readiness:"));
         Assert.Equal(documentOnly?0:1, qaConsults); // Adaptive structure is local validation; the legacy protocol remains compatible.
-        Assert.Single(f.Items.Where(x => x.SprintId == sprints[1].Id)); Assert.Equal(0, starts);
+        Assert.Single(f.Items, x => x.SprintId == sprints[1].Id); Assert.Equal(0, starts);
         await new SpecialistAgent().HandlePersonalTodoAsync(readiness, f.Runtime.CreateContext(), default); Assert.Equal(0, starts);
         if (documentOnly && verify)
         {
