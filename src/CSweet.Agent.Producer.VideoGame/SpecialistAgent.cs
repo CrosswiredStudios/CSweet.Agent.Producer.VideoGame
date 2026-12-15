@@ -520,6 +520,8 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase, IPerson
         AgentRuntimeContext context,
         CancellationToken cancellationToken)
     {
+        if (request.Capability == ProjectPipelineCapabilities.Coordinate)
+            return await CoordinateRecoveryAsync(DeserializePayload<CoordinatePipelineRecovery>(request.Arguments), context, cancellationToken);
         if (request.Capability == WorkManagementCapabilityNames.ExecutionRun)
         {
             var assignment = DeserializePayload<WorkExecutionAssignment>(request.Arguments);

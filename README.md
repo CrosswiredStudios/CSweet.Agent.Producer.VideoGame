@@ -1,6 +1,8 @@
-# Producer 6.28.6
+# Producer 6.29.0
 
-The Producer waits for project pipeline readiness when sprint preflight identifies a build dependency and checks again before starting. [Release notes](releases/6.28.6.md)
+Check the current pipeline and exact failed build before coordinating a retry or repair. Stale requests and exhausted retries require review. Recovery preserves the approved toolchain and independent QA.
+
+The Producer waits for project pipeline readiness when sprint preflight identifies a build dependency and checks again before starting. [Release notes](releases/6.29.0.md)
 
 The Producer can request provisional estimates during an active sprint and recheck the scope after completion. [Release notes](releases/6.28.1.md)
 
