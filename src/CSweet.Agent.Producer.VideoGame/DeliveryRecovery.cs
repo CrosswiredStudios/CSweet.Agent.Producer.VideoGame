@@ -214,9 +214,14 @@ public sealed partial class SpecialistAgent
     private async Task<bool> ContinueStoppedWorkDecisionAsync(AgentEventEnvelope message, AgentRuntimeContext context, CancellationToken ct)
     {
         if (message.Data.Deserialize<GenericResourceEvent>(AcceptanceJson) is not
-            { AggregateType: "Decision", Action: "decided", TypeKey: "video-game.management-direction.v1" } wake ||
-            !Guid.TryParse(context.Identity?.EmployeeId, out var manager)) return false;
-        var decision = await DecisionContinuations.ReadCurrentAsync(context.Platform, wake.AggregateId, wake.Context.WorkstreamId, ct);
+            { AggregateType: "Decision", Action: "decided", TypeKey: "video-game.management-direction.v1" } wake) return false;
+        return await ContinueStoppedDecisionAsync(wake.AggregateId, wake.Context.WorkstreamId, context, ct);
+    }
+
+    private async Task<bool> ContinueStoppedDecisionAsync(Guid decisionId, Guid project, AgentRuntimeContext context, CancellationToken ct)
+    {
+        if (!Guid.TryParse(context.Identity?.EmployeeId, out var manager)) return false;
+        var decision = await DecisionContinuations.ReadCurrentAsync(context.Platform, decisionId, project, ct);
         if (decision is not { Status: DecisionStatuses.Decided, TypeKey: "video-game.management-direction.v1", TypeData: { } data } ||
             decision.RequestedByOrganizationUserId != manager || data.ValueKind != JsonValueKind.Object || !RequirementDecisions.IsGrounded(decision) ||
             !data.TryGetProperty("facts", out var facts) || facts.ValueKind != JsonValueKind.Object ||
@@ -250,6 +255,10 @@ public sealed partial class SpecialistAgent
     private async Task FollowStoppedWorkDecisionAsync(Guid boardId, Guid executionId, Guid itemId, WorkStageExecutionResponse stage,
         DecisionRecord decision, string scope, JsonElement facts, AgentRuntimeContext context, AgentLlmSelection model, CancellationToken ct)
     {
+        if (stage.LatestOutcome is { Disposition: WorkExecutionDispositions.Blocked } stopped &&
+            stopped.Diagnostics?.Contains(WorkExecutionDiagnostics.DecisionRequired) == true &&
+            await HandleRestoreDecisionAsync(boardId, itemId, stage, decision, context, model, ct)) return;
+
         var followThrough = await RequirementDecisions.FollowThroughAsync(decision, scope, facts, context, model, ResponseOptions(), ct);
         if (followThrough.HoldAffectedWork || stage.StageKey != "specialist-execution" ||
             stage.LatestOutcome is not { Disposition: WorkExecutionDispositions.Blocked } blocker ||

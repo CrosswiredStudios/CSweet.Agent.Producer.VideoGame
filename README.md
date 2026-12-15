@@ -1,4 +1,6 @@
-# Producer 6.28.1
+# Producer 6.28.2
+
+The Producer uses the existing delivery recovery grant to request fresh validation after an authorized decision to retire a redundant repair. [Release notes](releases/6.28.2.md)
 
 The Producer can request provisional estimates during an active sprint and recheck the scope after completion. [Release notes](releases/6.28.1.md)
 
