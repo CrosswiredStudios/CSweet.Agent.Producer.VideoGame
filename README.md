@@ -1,6 +1,6 @@
-# Producer 6.28.5
+# Producer 6.28.6
 
-The Producer can schedule a manager-directed prerequisite separately while the original implementation remains paused. [Release notes](releases/6.28.5.md)
+The Producer waits for project pipeline readiness when sprint preflight identifies a build dependency and checks again before starting. [Release notes](releases/6.28.6.md)
 
 The Producer can request provisional estimates during an active sprint and recheck the scope after completion. [Release notes](releases/6.28.1.md)
 
