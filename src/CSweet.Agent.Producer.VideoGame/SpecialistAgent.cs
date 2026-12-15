@@ -236,10 +236,12 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase
             return await ReconcileSprintRecoveryAsync(item, context, cancellationToken);
         if (item.CorrelationId?.StartsWith(ManagerDeliveryPrefix, StringComparison.Ordinal) == true)
             return await ReconcileManagerDeliveryAsync(item, context, cancellationToken);
-        if (item.CorrelationId?.StartsWith(RoleRepairPrefix, StringComparison.Ordinal) == true)
-            return await ReconcilePlanningAsync(item, context, cancellationToken);
-        if (item.CorrelationId?.StartsWith(PlanningCommitmentPrefix, StringComparison.Ordinal) == true)
-            return await ReconcilePlanningAsync(item, context, cancellationToken);
+        if (item.CorrelationId?.StartsWith(RoleRepairPrefix, StringComparison.Ordinal) == true ||
+            item.CorrelationId?.StartsWith(PlanningCommitmentPrefix, StringComparison.Ordinal) == true)
+        {
+            try { return await ReconcilePlanningAsync(item, context, cancellationToken); }
+            catch (VerificationBlock error) { return PersonalTodoResult.Blocked($"{PlanningRecoveryMarker}: {error.Message}"); }
+        }
         if (item.CorrelationId?.StartsWith(EstimationCommitmentPrefix, StringComparison.Ordinal) == true)
             return await ReconcileEstimatesAndQaReadinessAsync(item, context, cancellationToken);
         if (item.CorrelationId?.StartsWith(SprintReadinessCommitmentPrefix, StringComparison.Ordinal) == true)
@@ -754,14 +756,14 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase
             }
             if (existing.Status == PersonalTodoStatuses.Blocked && correlationId.StartsWith(PlanningCommitmentPrefix, StringComparison.Ordinal) &&
                 existing.BlockReason?.StartsWith("Stopped after ", StringComparison.Ordinal) == true &&
-                existing.BlockReason.EndsWith("Invalid operating-state request: Operating-state payload must be an object within 128000 serialized characters.", StringComparison.Ordinal) &&
+                ExhaustedPlanningRecovery(existing.BlockReason) is { } recovery &&
                 workContext.WorkstreamId.HasValue && workContext.TeamId.HasValue &&
                 existing.WorkContext?.WorkstreamId == workContext.WorkstreamId && existing.WorkContext.TeamId == workContext.TeamId &&
                 existing.WorkContext.SourceFingerprint == workContext.SourceFingerprint &&
                 (existing.WorkContext.BoardId is null || workContext.BoardId is null || existing.WorkContext.BoardId == workContext.BoardId))
             {
-                // This specific exhausted operation has a new storage path. Keep every other stop and its retry budget intact.
-                if (!await AuthorizeContinuationRecoveryAsync(existing, "document-review-v1", context, cancellationToken)) return existing;
+                // Only a changed implementation of the failed operation can reopen this exact revision.
+                if (!await AuthorizeContinuationRecoveryAsync(existing, recovery, context, cancellationToken)) return existing;
                 resourceDependencyChanged = true;
             }
             var dependencyChanged = (resourceDependencyChanged || dependencyChangedAt > existing.UpdatedAt) && existing.WorkContext?.WorkstreamId == workContext.WorkstreamId &&
@@ -1160,7 +1162,7 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase
             : await PublishCanonicalBacklogAsync(boardId, roster, cycle, memberDigests,
             designerSession, designerArtifact!, designerProposal,
             technicalSession, technicalArtifact!, technicalProposal,
-            context, cancellationToken, roleRepair?.OriginalItems, ledger, ownership);
+            context, cancellationToken, roleRepair?.OriginalItems, ledger, ownership, ResolveBrowserSurfaceAsync);
         if (adaptive && priorCycle.FirstExecutableTicketAt == null &&
             technicalProposal.DeliveryItems.Any(i => !IsScopeContainer(i) && !OwnershipHolds(technicalProposal.DeliveryItems, ownership).Contains(i.ProposalKey)))
         {
@@ -1942,7 +1944,8 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase
         GameTechnicalDeliveryProposalV1 technical,
         AgentRuntimeContext context,
         CancellationToken cancellationToken, IReadOnlyList<WorkItem>? originalItems = null,
-        IReadOnlyList<GameOutcomeSource>? outcomes = null, OwnershipReview? ownership = null)
+        IReadOnlyList<GameOutcomeSource>? outcomes = null, OwnershipReview? ownership = null,
+        SurfaceResolver? resolveSurface = null)
     {
         var evidence = ReadProgressiveEvidence(technicalArtifact);
         var approved = (outcomes ?? []).ToDictionary(o => o.Key, StringComparer.Ordinal);
@@ -1989,6 +1992,26 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase
             .GroupBy(x => x.Key!, StringComparer.Ordinal)
             .ToDictionary(group => group.Key, group => group.OrderByDescending(x => x.Item.Revision).First().Item,
                 StringComparer.Ordinal);
+        // Check the complete increment first, including previously admitted drafts. No new
+        // ticket should be published before a later task reveals an unsupported QA requirement.
+        var checks = new Dictionary<string, IReadOnlyList<WorkItemVerificationRequirement>?>(StringComparer.Ordinal);
+        foreach (var proposal in proposals.Where(p => !IsScopeContainer(p)))
+        {
+            byKey.TryGetValue(proposal.ProposalKey, out var existing);
+            if (existing?.Status is "Done" or "Completed" or "InProgress") continue;
+            var verifications = TicketVerification.ForPublication(proposal, existing?.Planning);
+            var draft = new WorkItemPlanningSpecification([proposal.Description], proposal.AcceptanceCriteria,
+                Constraints(proposal).ToList()) { Verifications = verifications };
+            if (existing?.Planning is { } prior && verifications?.Any(v => v.RequiredSurfaces is { Count: > 0 }) == true &&
+                (!prior.AcceptanceCriteria.SequenceEqual(draft.AcceptanceCriteria) || existing.Description != proposal.Description) &&
+                WorkItemVerifications.VerificationGap(draft with { Verifications = TicketVerification.FromProposal(proposal) }) != null)
+                throw new VerificationBlock($"The technical owner must reconcile the changed preview criteria with the existing QA environment on {proposal.ProposalKey}.");
+            if (WorkItemVerifications.VerificationGap(draft) is { } gap && resolveSurface != null &&
+                verifications != null && !verifications.Any(v => v.RequiredSurfaces is { Count: > 0 }))
+                draft = await resolveSurface(boardId, proposal, draft, gap, context, cancellationToken);
+            ValidateVerification(proposal, draft);
+            checks[proposal.ProposalKey] = draft.Verifications;
+        }
         var assignedLoad = board.Items.Where(item => item.ExecutionMode == WorkItemExecutionModes.Executable &&
                 item.Status is not ("Done" or "Completed" or "Cancelled"))
             .Select(item => PrimaryExecutionAssignment(item)?.AgentInstallationId).OfType<Guid>()
@@ -2044,7 +2067,7 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase
                 var sourceIsTechnical = technical.DeliveryItems.Any(x => x.ProposalKey == proposal.ProposalKey);
                 var sourceSession = sourceIsTechnical ? technicalSession : designerSession;
                 var sourceArtifact = sourceIsTechnical ? technicalArtifact : designerArtifact;
-                var item = await context.Platform.Work.CreateItemAsync(new CreateWorkItemRequest(
+                var request = new CreateWorkItemRequest(
                     boardId, ProposalTitle(proposal.Title, proposal.ProposalKey), proposal.Description,
                     KindFor(proposal.WorkItemTypeKey), WorkPriorities.High, null,
                     proposal.ParentProposalKey is null ? null : byKey[proposal.ParentProposalKey].Id,
@@ -2063,12 +2086,14 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase
                             : [],
                         ArchitectureArtifactDigest = technicalArtifact.Digest,
                         ArtifactPackageDigest = package,
-                        Verifications = executable ? TicketVerification.FromProposal(proposal) : null
+                        Verifications = executable ? checks[proposal.ProposalKey] : null
                     },
                     StageAssignments = assignments,
                     ProposalProvenance = new WorkItemProposalProvenance(sourceSession.Id, sourceArtifact.Digest,
                         proposal.ProposalKey)
-                }, cancellationToken);
+                };
+                var item = await PublishVerifiedAsync(proposal, request.Planning,
+                    () => context.Platform.Work.CreateItemAsync(request, cancellationToken));
                 byKey[proposal.ProposalKey] = item;
                 remaining.Remove(proposal);
             }
@@ -2078,15 +2103,15 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase
         foreach (var proposal in proposals)
         {
             var existing = byKey[proposal.ProposalKey];
-            if (ReadProgressiveEvidence(technicalArtifact)?.Adaptive == true && existing.Planning?.ArtifactPackageDigest?.Sha256 == cycle.ApprovedPackageDigest &&
+            if (existing.Planning is null || existing.Status is "Done" or "Completed" or "InProgress") continue;
+            if (ReadProgressiveEvidence(technicalArtifact)?.Adaptive == true && existing.Planning.ArtifactPackageDigest?.Sha256 == cycle.ApprovedPackageDigest &&
                 existing.ParentItemId == (proposal.ParentProposalKey == null ? (Guid?)null : byKey[proposal.ParentProposalKey].Id) &&
                 existing.Description == proposal.Description && existing.Planning.AcceptanceCriteria.SequenceEqual(proposal.AcceptanceCriteria) &&
                 ((IsScopeContainer(proposal) && ownership is null) || (existing.Planning.Constraints ?? []).SequenceEqual(Constraints(proposal)) &&
-                    JsonSerializer.Serialize(existing.Planning.Verifications) == JsonSerializer.Serialize(TicketVerification.FromProposal(proposal)) &&
+                    JsonSerializer.Serialize(existing.Planning.Verifications) == JsonSerializer.Serialize(checks.GetValueOrDefault(proposal.ProposalKey)) &&
                     existing.Planning.DependencyItemIds.SequenceEqual(proposal.DependencyProposalKeys.Select(key => byKey[key].Id))))
                 continue;
             var parentId = proposal.ParentProposalKey is null ? (Guid?)null : byKey[proposal.ParentProposalKey].Id;
-            if (existing.Planning is null || existing.Status is "Done" or "Completed" or "InProgress") continue;
             var sourceIsTechnical = technical.DeliveryItems.Any(x => x.ProposalKey == proposal.ProposalKey);
             var sourceSession = sourceIsTechnical ? technicalSession : designerSession;
             var sourceArtifact = sourceIsTechnical ? technicalArtifact : designerArtifact;
@@ -2120,7 +2145,7 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase
                 planning = planning with
                 {
                     DelegationRecommendations = recommendations,
-                    Verifications = proposal.CriterionBindings is null ? planning.Verifications : TicketVerification.FromProposal(proposal),
+                    Verifications = checks[proposal.ProposalKey],
                     ArchitectureArtifactDigest = technicalArtifact.Digest
                 };
             }
@@ -2135,7 +2160,7 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase
                 existing.Description == proposal.Description && existing.ProposalProvenance?.ArtifactDigest == sourceArtifact.Digest &&
                 JsonSerializer.Serialize(existing.Planning) == JsonSerializer.Serialize(planning) &&
                 revisedAssignments.SequenceEqual(existing.StageAssignments)) continue;
-            var revised = await context.Platform.Work.RevisePlanningAsync(new ReviseWorkItemPlanningRequest(
+            var revision = new ReviseWorkItemPlanningRequest(
                 boardId, existing.Id, title, proposal.Description, parentId, planning,
                 existing.Revision, existing.PlanningRevision,
                 BoundedMutationKey($"producer-hierarchy:{cycle.PlanningFingerprint}:{sourceArtifact.Digest}:{proposal.ProposalKey}:planning-v2"))
@@ -2144,7 +2169,9 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase
                     proposal.ProposalKey),
                 AccountableOrganizationUserId = revisedOwner,
                 StageAssignments = revisedAssignments
-            }, cancellationToken);
+            };
+            var revised = await PublishVerifiedAsync(proposal, planning,
+                () => context.Platform.Work.RevisePlanningAsync(revision, cancellationToken));
             byKey[proposal.ProposalKey] = revised;
         }
         if (ReadProgressiveEvidence(technicalArtifact)?.Adaptive == true) return proposals.Count;

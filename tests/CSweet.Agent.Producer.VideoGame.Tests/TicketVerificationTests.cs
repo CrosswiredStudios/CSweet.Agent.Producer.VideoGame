@@ -46,6 +46,22 @@ public sealed class TicketVerificationTests
             [], [], ["work.execution.run"], []) { BrowserVerification = verification, InteractionCriteria = interaction };
 
     [Fact]
+    public void Rebinding_browser_checks_keeps_explicit_service_obligations()
+    {
+        var task = Proposal(GameBrowserVerification.Canvas, [1]);
+        var prior = new WorkItemPlanningSpecification([], task.AcceptanceCriteria)
+        {
+            Verifications = [new(WorkItemVerificationKinds.BrowserSmoke) { RequiredSurfaces = ["preview-server"] }]
+        };
+        var rebound = prior with { Verifications = TicketVerification.ForPublication(task, prior) };
+        Assert.NotNull(WorkItemVerifications.VerificationGap(rebound));
+        Assert.True(WorkItemVerifications.BrowserSmoke(rebound)!.RequireCanvas);
+        Assert.Equal([1], WorkItemVerifications.BrowserInteraction(rebound)!.CriterionIndexes);
+        Assert.Throws<SpecialistAgent.VerificationBlock>(() =>
+            TicketVerification.ForPublication(Proposal(GameBrowserVerification.None, []), prior));
+    }
+
+    [Fact]
     public void Declared_interaction_criteria_become_a_browser_interaction_requirement()
     {
         var verifications = TicketVerification.FromProposal(Proposal(GameBrowserVerification.Canvas, [1, 5, 1]))!;
