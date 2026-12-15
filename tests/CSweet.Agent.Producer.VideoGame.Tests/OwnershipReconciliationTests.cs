@@ -60,9 +60,10 @@ public sealed partial class ProgressivePlanningTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task A_changed_contract_or_a_retained_Story_releases_only_its_own_planning_failure_once(bool retainedStory)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task A_changed_contract_or_a_retained_Story_releases_only_its_own_planning_failure_once(bool retainedStory, bool browser)
     {
         // Prism Break: the commitment crashed before its first Story was published, so no accepted
         // increment existed to authorize a retry and the installed fix never ran.
@@ -88,8 +89,18 @@ public sealed partial class ProgressivePlanningTests
         var unpublished = new SpecialistAgent.ProgressiveContinuation(null);
         Task Ensure(DateTimeOffset? changed) => SpecialistAgent.EnsureCommitmentAsync(item.CorrelationId!, "Plan", "Plan", "High", source, context, default,
             progressiveContinuation: unpublished, dependencyChangedAt: changed);
-        var changed = retainedStory ? item.UpdatedAt.AddMinutes(-10) : DateTimeOffset.UtcNow;
-        if (retainedStory)
+        var changed = retainedStory || browser ? item.UpdatedAt.AddMinutes(-10) : DateTimeOffset.UtcNow;
+        if (browser)
+        {
+            const string failure = """Stopped after 5 automatic retries without success. Last failure: PlatformCapabilityException: {"code":"ValidationFailed","message":"Project manager must identify the browser origin for development or preview commands. Declare the required QA surfaces and arrange isolated service access if needed."}""";
+            item = item with { BlockReason = failure.Replace("browser origin", "another requirement") };
+            await Ensure(changed);
+            item = item with { BlockReason = failure };
+            await SpecialistAgent.EnsureCommitmentAsync(item.CorrelationId!, "Plan", "Plan", "High", source with { BoardId = Guid.NewGuid() },
+                context, default, progressiveContinuation: unpublished, dependencyChangedAt: changed);
+            Assert.Empty(states);
+        }
+        else if (retainedStory)
         {
             item = item with { BlockReason = "Repeated issue: I couldn't finish this ticket. " + SpecialistAgent.MissingStoryAttempts };
             await Ensure(changed);

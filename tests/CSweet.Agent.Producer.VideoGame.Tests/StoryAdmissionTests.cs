@@ -7,6 +7,40 @@ namespace CSweet.Agent.Producer.VideoGame.Tests;
 
 public sealed partial class ProgressivePlanningTests
 {
+    [Fact]
+    public async Task Partial_story_keeps_the_scaffold_and_publishes_the_missing_browser_ticket_once()
+    {
+        var f = new Fixture(adaptive: true);
+        f.CompleteRefinement();
+        var context = f.Runtime.CreateContext();
+        var detail = f.Detail!;
+        Task Publish(GameTechnicalDeliveryProposalV1 proposal, SpecialistAgent.SurfaceResolver? resolver = null) =>
+            SpecialistAgent.PublishCanonicalBacklogAsync(f.Cycle.BoardId, f.Roster, f.Cycle, [], f.Refinement!, f.DetailArtifact!,
+                new(f.Cycle, [], [], [], "accepted"), f.Refinement!, f.DetailArtifact!, proposal, context, default, resolveSurface: resolver);
+        await Publish(detail with { DeliveryItems = detail.DeliveryItems.Where(t => t.ProposalKey != "qa").ToArray() });
+        var scaffold = Assert.Single(f.Items, i => i.Kind == "Task");
+        var story = Assert.Single(f.Items, i => i.Kind == "Story");
+        var full = detail with { DeliveryItems = detail.DeliveryItems.Select(t => t.ProposalKey == "qa" ? t with {
+            BrowserVerification = "page", AcceptanceCriteria = ["Serve the build via npm run preview in Chromium."],
+            InteractionCriteria = [0] } : t).ToArray() };
+        await Assert.ThrowsAsync<SpecialistAgent.VerificationBlock>(() => Publish(full));
+        int reviews = 0;
+        for (var pass = 0; pass < 2; pass++)
+            await Publish(full, (_, _, draft, _, _, _) => {
+                reviews++;
+                return Task.FromResult(draft with { Verifications = draft.Verifications!.Select(v =>
+                    v.Kind == WorkItemVerificationKinds.BrowserSmoke ? v with { RequiredSurfaces = ["source"] } : v).ToArray() });
+            });
+        Assert.Equal(1, reviews);
+        Assert.Equal(story.Id, Assert.Single(f.Items, i => i.Kind == "Story").Id);
+        Assert.Equal(2, f.Items.Count(t => t.Kind == "Task"));
+        var browser = Assert.Single(f.Items, i => i.ProposalProvenance?.ProposalItemKey == "qa");
+        Assert.Equal(story.Id, browser.ParentItemId);
+        Assert.Equal(scaffold.Id, Assert.Single(browser.Planning!.DependencyItemIds));
+        Assert.Equal([0], WorkItemVerifications.BrowserInteraction(browser.Planning)!.CriterionIndexes);
+        Assert.Empty(WorkItemVerifications.ValidatePlanning(browser.Planning));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

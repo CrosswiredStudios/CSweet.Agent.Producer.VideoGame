@@ -9,6 +9,22 @@ namespace CSweet.Agent.Producer.VideoGame;
 /// </summary>
 internal static class TicketVerification
 {
+    internal static IReadOnlyList<WorkItemVerificationRequirement>? ForPublication(
+        GameProposedWorkItemV1 task, WorkItemPlanningSpecification? prior)
+    {
+        var proposed = FromProposal(task);
+        if (prior?.Verifications is not { } existing) return proposed;
+        if (task.CriterionBindings is null && task.BrowserVerification is null) return existing;
+        // Rebinding interaction indexes must not remove an explicit service or deployment obligation.
+        foreach (var check in existing.Where(v => v.RequiredSurfaces is { Count: > 0 }))
+        {
+            if (proposed?.Any(v => v.Kind == check.Kind) != true)
+                throw new SpecialistAgent.VerificationBlock($"The technical owner must reconcile the removed QA requirement on {task.ProposalKey}.");
+            proposed = proposed.Select(v => v.Kind == check.Kind ? v with { RequiredSurfaces = check.RequiredSurfaces } : v).ToArray();
+        }
+        return proposed;
+    }
+
     /// <summary>Null (a proposal from before the field existed) stays undeclared so agents keep their previous rules.</summary>
     internal static IReadOnlyList<WorkItemVerificationRequirement>? FromProposal(string? browserVerification) => browserVerification switch
     {
