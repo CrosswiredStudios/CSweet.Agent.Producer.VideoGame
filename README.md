@@ -1,6 +1,6 @@
-# Producer 6.28.4
+# Producer 6.28.5
 
-The Producer prioritizes sprint estimates over speculative planning and resumes affected work after an update. [Release notes](releases/6.28.4.md)
+The Producer can schedule a manager-directed prerequisite separately while the original implementation remains paused. [Release notes](releases/6.28.5.md)
 
 The Producer can request provisional estimates during an active sprint and recheck the scope after completion. [Release notes](releases/6.28.1.md)
 

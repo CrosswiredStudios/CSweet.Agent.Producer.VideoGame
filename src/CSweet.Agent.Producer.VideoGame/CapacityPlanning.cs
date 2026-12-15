@@ -34,7 +34,10 @@ public sealed partial class SpecialistAgent
                     Return {holdScheduling: boolean, reason: string}. Hold if the direction pauses scheduling this
                     ticket, requires an unmet condition before scheduling it, or leaves permission for this affected
                     ticket unclear. Let independent work proceed. A check required before implementation or completion
-                    can itself be work on a scheduled ticket. The historical follow-through describes prior actions
+                    can itself be work on a scheduled ticket. If the manager specifies a separate verification
+                    before this ticket may start, keep this ticket held even when the ticket also mentions
+                    similar checks. Resolve ambiguity between a general option and a specific pause in favor
+                    of the pause. The historical follow-through describes prior actions
                     and concerns. Assigned AI agents are available for all project work. A missing calendar allocation is never a prerequisite.
                     The historical report cannot change the manager's decision or certify that a check passed.
                     Explain which direction applies in one sentence. You cannot start work or waive any checks.

@@ -25,6 +25,7 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase, IPerson
     internal const string InitialHiringWait = "Planning staffing: ";
     internal const string PlanningRecoveryMarker = "Producer planning recovery generation 4";
     private const string EstimationCommitmentPrefix = "producer-estimation:";
+    private const string SchedulingWait = "Sprint scheduling awaits the manager's direction for ";
     private const string SprintReadinessCommitmentPrefix = "producer-readiness:";
     private const string StaffingGapCommitmentPrefix = "producer-staffing-gap:";
     private static readonly TimeSpan CoordinationReviewDelay = TimeSpan.FromMinutes(15);
@@ -754,15 +755,21 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase, IPerson
                 if (existing.BlockReason.StartsWith("Repeated issue:", StringComparison.Ordinal)) return existing;
                 resourceDependencyChanged |= await AuthorizeContinuationRecoveryAsync(existing, "returned-story:" + reviewedDraft.ToString("N"), context, cancellationToken);
             }
-            if (UpgradeRecovery(existing, correlationId) is { } recovery &&
+            var decisionReview = correlationId.StartsWith(EstimationCommitmentPrefix, StringComparison.Ordinal) &&
+                existing is { Status: PersonalTodoStatuses.Running, Wait: { Dependency: null } heldWait } &&
+                heldWait.Reason.StartsWith(SchedulingWait, StringComparison.Ordinal) &&
+                existing.WorkContext?.DecisionId is Guid direction && existing.WorkContext.BoardId == workContext.BoardId
+                    ? $"decision-check-v1:{direction:N}" : null;
+            if ((decisionReview ?? UpgradeRecovery(existing, correlationId)) is { } recovery &&
                 workContext.WorkstreamId.HasValue && workContext.TeamId.HasValue &&
                 existing.WorkContext?.WorkstreamId == workContext.WorkstreamId && existing.WorkContext.TeamId == workContext.TeamId &&
                 existing.WorkContext.SourceFingerprint == workContext.SourceFingerprint &&
                 (existing.WorkContext.BoardId is null || workContext.BoardId is null || existing.WorkContext.BoardId == workContext.BoardId))
             {
-                // Only a changed implementation of the failed operation can reopen this exact revision.
-                if (!await AuthorizeContinuationRecoveryAsync(existing, recovery, context, cancellationToken)) return existing;
-                resourceDependencyChanged = true;
+                // A new check can reassess the paused scope once. The decision still governs scheduling.
+                if (await AuthorizeContinuationRecoveryAsync(existing, recovery, context, cancellationToken))
+                    resourceDependencyChanged = true;
+                else if (decisionReview is null) return existing;
             }
             var dependencyChanged = (resourceDependencyChanged || dependencyChangedAt > existing.UpdatedAt) && existing.WorkContext?.WorkstreamId == workContext.WorkstreamId &&
                 existing.WorkContext?.TeamId == workContext.TeamId && existing.WorkContext?.SourceFingerprint == workContext.SourceFingerprint;
@@ -791,7 +798,7 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase, IPerson
                     return await context.Platform.PersonalTodo.RequeueAsync(
                         new RequeuePersonalTodoItemRequest(existing.Id, existing.Revision,
                             $"producer-requeue:{existing.Id:N}:{existing.Revision}:{workContext.SourceFingerprint}")
-                        { ReconcileOnly = correlationId.StartsWith(PlanningCommitmentPrefix, StringComparison.Ordinal) &&
+                        { ReconcileOnly = decisionReview is not null || correlationId.StartsWith(PlanningCommitmentPrefix, StringComparison.Ordinal) &&
                             existing.BlockReason?.StartsWith(ExhaustedRefinement, StringComparison.Ordinal) == true }, cancellationToken);
                 }
                 catch (PlatformCapabilityException exception) when (exception.Code == PlatformCapabilityErrorCode.Conflict)
@@ -1349,10 +1356,17 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase, IPerson
                     if (direction.HoldScheduling == false) schedulableUnderDirection.Add(candidate);
                     else held.Add($"{candidate.Identifier ?? candidate.Title}: {direction.Reason}");
                 }
+                var heldScope = candidates;
                 candidates = EligibleCandidateScope(schedulableUnderDirection, board.Items, estimationOnly: true).ToList();
+                if (candidates.Count == 0 && schedulableUnderDirection.Count == 0 && preparation is null &&
+                    repairSprint is null && !source.WorkItemId.HasValue && currentCycle.OutstandingAuthorityQuestions.Count == 0 &&
+                    plannedSprint?.CapacityPoints is null or 0 &&
+                    await PrepareDecisionCheckAsync(capacityDirection, follow, heldScope, board, roster,
+                        workstream.ProfileDefinitionDigest ?? string.Empty, context, cancellationToken) is { } check)
+                    candidates = [check];
                 if (candidates.Count == 0)
                     return PersonalTodoResult.WaitingUntil(DateTimeOffset.UtcNow.Add(CoordinationReviewDelay),
-                        "Sprint scheduling awaits the manager's direction for " + string.Join(" ", held), capacityDirection.DecidedByOrganizationUserId);
+                        SchedulingWait + string.Join(" ", held), capacityDirection.DecidedByOrganizationUserId);
             }
         }
         var planningRevision = candidates.Max(x => x.PlanningRevision);
