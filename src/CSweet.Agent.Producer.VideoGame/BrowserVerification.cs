@@ -15,12 +15,28 @@ public sealed partial class SpecialistAgent
 
     private sealed record BrowserReview(string Surface);
 
-    private static string? ExhaustedPlanningRecovery(string reason)
+    private static string? UpgradeRecovery(PersonalTodoItem item, string correlation)
     {
+        // Versions through 6.28.3 saved SDK failures as text, both during backoff and at exhaustion.
+        // A typed wait, a human hold or an active claim cannot be released by this migration.
+        var reason = item switch
+        {
+            { Status: PersonalTodoStatuses.Blocked, BlockReason: string block }
+                when block.StartsWith("Stopped after ", StringComparison.Ordinal) => block,
+            { Status: PersonalTodoStatuses.Running, Wait: { Dependency: null, WaitingOnOrganizationUserId: null } wait }
+                when wait.Reason.StartsWith("Retrying automatically (attempt ", StringComparison.Ordinal) => wait.Reason,
+            _ => null
+        };
+        if (reason is null) return null;
+        if (correlation.StartsWith(EstimationCommitmentPrefix, StringComparison.Ordinal) &&
+            item.WorkContext?.DecisionId is Guid decision &&
+            reason.Contains("PlatformCapabilityException: The LLM provider could not fit the request and its response budget in the model's context window.", StringComparison.Ordinal))
+            return $"decision-report-v1:{decision:N}";
+        if (!correlation.StartsWith(PlanningCommitmentPrefix, StringComparison.Ordinal)) return null;
         if (reason.EndsWith("Invalid operating-state request: Operating-state payload must be an object within 128000 serialized characters.", StringComparison.Ordinal))
             return "document-review-v1";
         // Older SDK waits contain the serialized platform rejection after the exception name.
-        const string marker = "Last failure: PlatformCapabilityException: ";
+        const string marker = "PlatformCapabilityException: ";
         var start = reason.IndexOf(marker, StringComparison.Ordinal);
         if (start < 0) return null;
         try

@@ -71,6 +71,9 @@ public sealed class CorrectiveSprintPreflightTests
         string? wait = null;
         var claimed = false;
         var runtime = new AgentTestRuntime()
+            .RegisterCapability<object, PersonalTodoDirectory>(PersonalTodoCapabilities.Read, (_, _) =>
+                Task.FromResult(new PersonalTodoDirectory([new(card.BoardId, manager, "Gabriel", null, null, 1,
+                    claimed ? [] : [card])], manager)))
             .RegisterCapability<ClaimPersonalTodoItemRequest, PersonalTodoClaim>(PersonalTodoCapabilities.Claim,
                 (_, _) => {
                     if (claimed) return Task.FromResult(new PersonalTodoClaim(null));

@@ -10,7 +10,7 @@ using CrosswiredStudios.VideoGame.PitchCollaboration;
 
 namespace CSweet.Agent.Producer.VideoGame;
 
-public sealed partial class SpecialistAgent : VideoGameManagerAgentBase
+public sealed partial class SpecialistAgent : VideoGameManagerAgentBase, IPersonalTodoClaimPolicy
 {
     protected override string ManagementResponsibility => "production oversight";
 
@@ -754,9 +754,7 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase
                 if (existing.BlockReason.StartsWith("Repeated issue:", StringComparison.Ordinal)) return existing;
                 resourceDependencyChanged |= await AuthorizeContinuationRecoveryAsync(existing, "returned-story:" + reviewedDraft.ToString("N"), context, cancellationToken);
             }
-            if (existing.Status == PersonalTodoStatuses.Blocked && correlationId.StartsWith(PlanningCommitmentPrefix, StringComparison.Ordinal) &&
-                existing.BlockReason?.StartsWith("Stopped after ", StringComparison.Ordinal) == true &&
-                ExhaustedPlanningRecovery(existing.BlockReason) is { } recovery &&
+            if (UpgradeRecovery(existing, correlationId) is { } recovery &&
                 workContext.WorkstreamId.HasValue && workContext.TeamId.HasValue &&
                 existing.WorkContext?.WorkstreamId == workContext.WorkstreamId && existing.WorkContext.TeamId == workContext.TeamId &&
                 existing.WorkContext.SourceFingerprint == workContext.SourceFingerprint &&
@@ -838,6 +836,12 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase
         }
     }
 
+    int IPersonalTodoClaimPolicy.GetPersonalTodoClaimPriority(PersonalTodoItem item) => CommitmentPriority(item);
+
+    Task<PersonalTodoClaimDecision> IPersonalTodoClaimPolicy.EvaluatePersonalTodoClaimAsync(
+        PersonalTodoItem item, AgentRuntimeContext context, CancellationToken cancellationToken) =>
+        Task.FromResult(PersonalTodoClaimDecision.Claim);
+
     private static int CommitmentPriority(PersonalTodoItem item)
     {
         var correlation = item.CorrelationId ?? string.Empty;
@@ -847,10 +851,10 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase
             correlation.StartsWith(PendingScopeAmendmentPrefix, StringComparison.Ordinal)) return 0;
         if (correlation.StartsWith("producer-gate:", StringComparison.Ordinal)) return 1;
         if (correlation.StartsWith(SprintReadinessCommitmentPrefix, StringComparison.Ordinal)) return 2;
-        if (correlation.StartsWith(PlanningCommitmentPrefix, StringComparison.Ordinal) ||
-            correlation.StartsWith(EstimationCommitmentPrefix, StringComparison.Ordinal)) return 3;
-        if (correlation.StartsWith("producer-report:", StringComparison.Ordinal)) return 4;
-        return 5;
+        if (correlation.StartsWith(EstimationCommitmentPrefix, StringComparison.Ordinal)) return 3;
+        if (correlation.StartsWith(PlanningCommitmentPrefix, StringComparison.Ordinal)) return 4;
+        if (correlation.StartsWith("producer-report:", StringComparison.Ordinal)) return 5;
+        return 6;
     }
 
     private async Task<PersonalTodoResult> ReconcilePlanningAsync(

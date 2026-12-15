@@ -1,6 +1,6 @@
-# Producer 6.28.3
+# Producer 6.28.4
 
-The Producer resolves ambiguous browser verification requirements before publishing a Story's tasks, including tasks from a retained proposal. [Release notes](releases/6.28.3.md)
+The Producer prioritizes sprint estimates over speculative planning and resumes affected work after an update. [Release notes](releases/6.28.4.md)
 
 The Producer can request provisional estimates during an active sprint and recheck the scope after completion. [Release notes](releases/6.28.1.md)
 
