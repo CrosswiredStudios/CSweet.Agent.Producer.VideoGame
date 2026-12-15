@@ -60,10 +60,11 @@ public sealed partial class ProgressivePlanningTests
     }
 
     [Theory]
-    [InlineData(false, false)]
-    [InlineData(true, false)]
-    [InlineData(false, true)]
-    public async Task A_changed_contract_or_a_retained_Story_releases_only_its_own_planning_failure_once(bool retainedStory, bool browser)
+    [InlineData(false, false, false)]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(false, true, true)]
+    public async Task A_changed_contract_or_a_retained_Story_releases_only_its_own_planning_failure_once(bool retainedStory, bool browser, bool waiting)
     {
         // Prism Break: the commitment crashed before its first Story was published, so no accepted
         // increment existed to authorize a retry and the installed fix never ran.
@@ -96,6 +97,10 @@ public sealed partial class ProgressivePlanningTests
             item = item with { BlockReason = failure.Replace("browser origin", "another requirement") };
             await Ensure(changed);
             item = item with { BlockReason = failure };
+            if (waiting)
+                item = item with { Status = PersonalTodoStatuses.Running, BlockReason = null,
+                    Wait = new(DateTimeOffset.UtcNow.AddMinutes(30), failure.Replace(
+                        "Stopped after 5 automatic retries without success. Last failure:", "Retrying automatically (attempt 5 of 5) after:")) };
             await SpecialistAgent.EnsureCommitmentAsync(item.CorrelationId!, "Plan", "Plan", "High", source with { BoardId = Guid.NewGuid() },
                 context, default, progressiveContinuation: unpublished, dependencyChangedAt: changed);
             Assert.Empty(states);
@@ -117,7 +122,7 @@ public sealed partial class ProgressivePlanningTests
         Assert.Equal(0, requeues);
         await Ensure(changed); Assert.Equal(1, requeues);
         // The reassessment crashes again: the same generation cannot release it a second time.
-        item = item with { Status = PersonalTodoStatuses.Blocked };
+        item = item with { Status = waiting ? PersonalTodoStatuses.Running : PersonalTodoStatuses.Blocked };
         await Ensure(changed); await Ensure(changed); Assert.Equal(1, requeues);
     }
 

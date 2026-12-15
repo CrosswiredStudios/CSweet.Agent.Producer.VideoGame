@@ -165,6 +165,9 @@ public sealed partial class BrickstormDeliveryTests
         public PlanningCard(PersonalTodoItem seed, AgentTestRuntime runtime)
         {
             Card = seed;
+            runtime.RegisterCapability<object, PersonalTodoDirectory>(PersonalTodoCapabilities.Read, (_, _) =>
+                Task.FromResult(new PersonalTodoDirectory([new(Card.BoardId, Card.OwnerOrganizationUserId,
+                    "Gabriel", null, null, 1, [Card])], Card.OwnerOrganizationUserId)));
             runtime.RegisterCapability<BlockPersonalTodoItemRequest, PersonalTodoItem>(PersonalTodoCapabilities.Block, (request, _) =>
             {
                 CheckClaim(request.ItemId, request.EventId, request.ExpectedRevision);

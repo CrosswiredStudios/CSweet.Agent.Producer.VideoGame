@@ -26,6 +26,9 @@ public sealed class ManagerDeliveryTests
         var wake = new PersonalTodoAvailableEvent(owner, card.BoardId, card.Id);
         var deferrals = new List<DeferPersonalTodoItemRequest>();
         var claimed = false;
+        platform.RegisterCapability<object, PersonalTodoDirectory>(PersonalTodoCapabilities.Read, (_, _) =>
+            Task.FromResult(new PersonalTodoDirectory([new(card.BoardId, owner, "Gabriel", null, null, 1,
+                claimed ? [] : [card])], owner)));
         platform.RegisterCapability<ClaimPersonalTodoItemRequest, PersonalTodoClaim>(PersonalTodoCapabilities.Claim,
             (_, _) =>
             {
