@@ -20,7 +20,7 @@
   },
   "id": "com.csweet.video-game-producer",
   "name": "Gabriel Reyes",
-  "version": "6.28.6",
+  "version": "6.29.0",
   "publisher": {
     "id": "com.csweet",
     "name": "C-Sweet"
@@ -43,6 +43,23 @@
     "requires": []
   },
   "provides": [
+    {
+      "name": "work.pipeline.coordinate.v1",
+      "description": "Verify a build recovery recommendation against the current project pipeline.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "boardId": {"type": "string", "format": "uuid"},
+          "failure": {"type": "object"},
+          "recommendation": {"type": "object"}
+        },
+        "required": ["boardId", "failure", "recommendation"]
+      },
+      "outputSchema": {"type": "object"},
+      "executionTimeoutSeconds": 120,
+      "idempotency": "work-item",
+      "riskClass": "standard"
+    },
     {
       "name": "work.execution.run",
       "description": "Execute the authoritative task or delivery-plan scope with exact revision evidence and independent QA.",
