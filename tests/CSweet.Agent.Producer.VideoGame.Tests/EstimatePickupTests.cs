@@ -9,9 +9,10 @@ namespace CSweet.Agent.Producer.VideoGame.Tests;
 public sealed class EstimatePickupTests
 {
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task EstimateClaimsBeforeEarlierSpeculativePlanningAndReplayPreservesWait(bool upgrade)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task EstimateClaimsBeforeEarlierSpeculativePlanningAndReplayPreservesWait(bool upgrade, bool decision)
     {
         var owner = Guid.NewGuid();
         var board = Guid.NewGuid();
@@ -67,10 +68,16 @@ public sealed class EstimatePickupTests
                 source, runtime.CreateContext(), default);
             await Review();
             Assert.Empty(requeues);
-            estimate = estimate with { Wait = new(DateTimeOffset.UtcNow.AddMinutes(15), waitReason) };
+            estimate = estimate with { Wait = decision
+                ? new(DateTimeOffset.UtcNow.AddMinutes(15), "Sprint scheduling awaits the manager's direction for a held ticket", Guid.NewGuid())
+                : new(DateTimeOffset.UtcNow.AddMinutes(15), waitReason) };
+            var retained = estimate;
             await Review();
+            var ready = estimate;
+            estimate = retained with { Revision = 6 };
             await Review();
-            Assert.Single(requeues);
+            Assert.Equal(decision, Assert.Single(requeues).ReconcileOnly);
+            estimate = ready;
         }
         for (var replay = 0; replay < 2; replay++)
         {
