@@ -16,7 +16,8 @@ public sealed partial class SpecialistAgent
             var snapshot = await context.Platform.Pipelines.ReadAsync(failure.WorkstreamId, token);
             if (snapshot.WorkstreamId == failure.WorkstreamId &&
                 snapshot.Definitions.Any(p => p.RepositoryId == failure.RepositoryId && p.Status == "Active" &&
-                    p.Build.RecipeKey == failure.RecipeKey) &&
+                    (p.Execution != null ? p.Build == null && p.Execution.Path == failure.RecipeKey
+                        : p.Build != null && p.Build.RecipeKey == failure.RecipeKey)) &&
                 snapshot.Runs.Any(r => r.Id == failure.RunId && r.RepositoryId == failure.RepositoryId &&
                     r.Status == "Failed" && r.BuildId == failure.BuildId && r.CommitSha == failure.CommitSha))
                 action = request.Recommendation.Action;
