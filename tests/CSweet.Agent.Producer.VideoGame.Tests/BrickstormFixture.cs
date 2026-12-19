@@ -19,7 +19,7 @@ internal sealed class BrickstormFixture
     public List<StartBoardCoordinationRequest> Requests { get; } = [];
     public Dictionary<string, AgentCoordinationSession> AcceptedSessions { get; } = [];
 
-    public BrickstormFixture(bool loseFirstRetryResponse = false, string failure = SpecialistFailure, string stoppedStatus = "Blocked")
+    public BrickstormFixture(bool loseFirstRetryResponse = false, string failure = SpecialistFailure, string stoppedStatus = "Blocked", bool acceptedCycle = false)
     {
         var web = new JsonSerializerOptions(JsonSerializerDefaults.Web);
         var producer = Guid.NewGuid();
@@ -41,7 +41,7 @@ internal sealed class BrickstormFixture
         var portfolio = new ProducerOperatingState {
             AcceptedHandoffs = new Dictionary<Guid, ProducerAcceptedHandoff> { [project] = handoff },
             PlanningCycles = new Dictionary<Guid, ProducerPlanningCycleState> {
-                [project] = new(project, boardId, team, fingerprint, null, null, null, null, null, null, DateTimeOffset.UtcNow) } };
+                [project] = new(project, boardId, team, fingerprint, acceptedCycle ? packageId : null, null, null, null, null, acceptedCycle ? "accepted" : null, DateTimeOffset.UtcNow) } };
         var states = new Dictionary<string, AgentOperatingStateResponse>();
         AgentOperatingStateResponse Save(AgentOperatingStateWriteRequest request)
         {

@@ -129,6 +129,18 @@ public sealed partial class SpecialistAgent
     {
         if(item.WorkContext?.WorkstreamId is not {} project||!Guid.TryParse(item.WorkContext.SourceFingerprint,out var id))
             return PersonalTodoResult.Blocked("Corrective planning needs its retained project and correction identity.");
+        var plan = (await ReadProjectDeliveryHistoryAsync(project, context, ct))
+            .SingleOrDefault(p => p.WorkstreamId == project && p.Corrections.Any(c => c.Id == id));
+        var retained = plan?.Corrections.Single(c => c.Id == id);
+        if (plan == null || retained == null || retained.BoardId != item.WorkContext.BoardId ||
+            plan.ManagerOrganizationUserId.ToString() != context.Identity?.EmployeeId ||
+            retained.OwnerOrganizationUserId != plan.ManagerOrganizationUserId)
+            return PersonalTodoResult.Blocked("The retained correction needs its current board and accountable manager.");
+        if (retained.Status == "Completed")
+            return PersonalTodoResult.Completed("The planning decision is already recorded. The current delivery plan owns evidence review.");
+        if (plan.Status == "Active" && retained is { Status: "NeedsPlanning", FollowUpPlanId: null, SourceItemId: null } &&
+            retained.SourceItemIds is not { Count: > 0 } && retained.RemediationTaskIds is not { Count: > 0 })
+            return await RefineUnboundCorrectionAsync(plan, retained, context, ct);
         await ReconcileDeliveryCorrectionAsync(project,context,ct);
         var current=(await ReadProjectDeliveryHistoryAsync(project,context,ct)).SelectMany(p=>p.Corrections).Single(c=>c.Id==id);
         return current.Status=="Completed"||current.FollowUpPlanId.HasValue?PersonalTodoResult.Completed("Corrective work is durably owned by its successor plan and ordinary sprint preparation."):
