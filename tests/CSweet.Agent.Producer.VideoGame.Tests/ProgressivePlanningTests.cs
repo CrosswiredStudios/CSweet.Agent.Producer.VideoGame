@@ -622,7 +622,7 @@ public sealed partial class ProgressivePlanningTests
             Refinement = (Refinement ?? Session) with { Status = "Completed", Turns = [new(Guid.NewGuid(), 1, Person.OrganizationUserId, "complete", "Complete", DateTimeOffset.UtcNow, DetailArtifact)] };
             sessions[Refinement.Id] = Refinement;
         }
-        private static AgentCoordinationArtifact Wrap(GameTechnicalDeliveryProposalV1 plan, SpecialistAgent.ProgressiveEvidence evidence, string digest)
+        public static AgentCoordinationArtifact Wrap(GameTechnicalDeliveryProposalV1 plan, SpecialistAgent.ProgressiveEvidence evidence, string digest)
         {
             var payload = JsonSerializer.SerializeToNode(plan)!.AsObject();
             payload["progressivePlanning"] = JsonSerializer.SerializeToNode(evidence, new JsonSerializerOptions(JsonSerializerDefaults.Web));

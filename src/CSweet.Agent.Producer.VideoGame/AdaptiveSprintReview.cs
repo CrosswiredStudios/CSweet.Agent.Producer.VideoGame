@@ -197,10 +197,6 @@ public sealed partial class SpecialistAgent
             !board.Items.Any(i => i.ExecutionMode == WorkItemExecutionModes.Executable);
         var candidateKeys = choices.Select(c => c.ProposalKey).ToArray();
         var completed = sprints.Where(s => s.Status == "Completed").OrderBy(s => s.Sequence).ThenBy(s => s.Id).ToArray();
-        var evidenceDigest = ProducerPolicyFingerprint.Digest(JsonSerializer.Serialize(new {
-            modelContract = "ticket-scope.v12", resourceContext.Fingerprint, cycle.ApprovedPackageDigest, progress.OutlineDigest, candidateKeys, roster.Revision, ownership, outlineConstraints,
-            material = facts.OrderBy(f => f.Kind).ThenBy(f => f.Id),
-            candidateContent = choices, completed = completed.Select(s => s.Id) }));
         if (draft is null && progress.DraftSessionId is Guid retainedId && progress.DraftStoryKey is string retainedStory)
         {
             var retained = await context.Platform.Communication.ReadCoordinationAsync(retainedId, token);
@@ -259,9 +255,16 @@ public sealed partial class SpecialistAgent
         }
         // A pre-refinement receipt cannot decide whether to keep a proposal it never saw.
         // Keep historical receipt identities for reviews that do not have a completed draft.
-        if (draft is not null)
-            evidenceDigest = ProducerPolicyFingerprint.Digest(JsonSerializer.Serialize(new {
+        string ReviewBasis(IEnumerable<ReviewFact> inputs)
+        {
+            var evidenceDigest = ProducerPolicyFingerprint.Digest(JsonSerializer.Serialize(new {
+                modelContract = "ticket-scope.v12", resourceContext.Fingerprint, cycle.ApprovedPackageDigest, progress.OutlineDigest, candidateKeys, roster.Revision, ownership, outlineConstraints,
+                material = inputs.OrderBy(f => f.Kind).ThenBy(f => f.Id),
+                candidateContent = choices, completed = completed.Select(s => s.Id) }));
+            return draft is null ? evidenceDigest : ProducerPolicyFingerprint.Digest(JsonSerializer.Serialize(new {
                 contract = OwnershipContractRevision, evidenceDigest, draft.SessionId, draft.ArtifactDigest, draft.Story.ProposalKey }));
+        }
+        var evidenceDigest = ReviewBasis(facts);
         var store = new RevisionSafeProjectState(context.Platform);
         var technicalConstraints = draft?.TechnicalConstraints is { Count: > 0 } returnedConstraints ? returnedConstraints : outlineConstraints ?? [];
         var brief = await context.Platform.Artifacts.GetAsync(handoff.ArtifactId, token);
@@ -557,8 +560,16 @@ public sealed partial class SpecialistAgent
         var returningDraft = draft is not null && current.Story == draft.Story.ProposalKey &&
             current.Decision.Disposition is (null or "select") && !current.Decision.KeepDraft;
         var pendingBuild = current.Decision.Disposition == "wait" ? current.Evidence.FirstOrDefault(f => f.Kind == "pending-build-resource") : null;
+        // A cited stop already belongs to sprint recovery. Use the live stage even for a
+        // retained review, without letting an unrelated blocked ticket hold other planning.
+        var waitingOnStop = current.Decision.Disposition == "wait" && !current.Evidence.Any(NeedsCheckpointRepair) &&
+            current.Evidence.Any(f => f.Kind is "current-execution" or "item" && boardItems.TryGetValue(f.Id, out var item) &&
+                item.SprintId is { } sprint && activeStages.GetValueOrDefault((sprint, item.Id)) == "Blocked");
+        // The reply is new input to the judgment, but cannot by itself renew the request.
+        string ConsultationBasis() => facts.Any(f => f.Kind == "design")
+            ? ReviewBasis(facts.Where(f => f.Kind != "design")) : evidenceDigest;
         var decisionWait = await ApplyReviewEffectsAsync(current, cycle, roster, handoff, context, token, new(Settings.GetGuid("llmProviderId")!.Value, Settings.GetString("llmModel")),
-            returningDraft, hasDependency: pendingBuild is not null);
+            returningDraft, hasDependency: pendingBuild is not null || waitingOnStop, consultationBasis: ConsultationBasis);
         return new(current.Story, current.Decision.DraftAhead, current.Decision.KeepDraft, current.Decision.NextGoal + " " +
             string.Join(" ", current.Decision.Actions.Select(a => a.Rationale).Append(current.Decision.DraftRevisionReason)).TrimEnd(), current.Digest)
         {
@@ -747,9 +758,12 @@ public sealed partial class SpecialistAgent
         return value;
     }
 
+    private static bool NeedsCheckpointRepair(ReviewFact f) => f.Kind == "current-execution" &&
+        f.Detail.Contains("code=runtime.repeated_operation;", StringComparison.Ordinal);
+
     internal static async Task<PersonalTodoDependency?> ApplyReviewEffectsAsync(ReviewReceipt receipt, GameProductionPlanningCycleV1 cycle,
         AgentTeamContext roster, ProducerAcceptedHandoff handoff, AgentRuntimeContext context, CancellationToken token, AgentLlmSelection? resolutionModel = null,
-        bool returningDraft = false, bool hasDependency = false)
+        bool returningDraft = false, bool hasDependency = false, Func<string>? consultationBasis = null)
     {
         PersonalTodoDependency? decisionWait = null;
         void ObserveDecision(ReviewActionReceipt effect)
@@ -759,10 +773,10 @@ public sealed partial class SpecialistAgent
                 decisionWait ??= new(WorkstreamEventNames.DecisionDecidedV1, effect.Id, effect.Status);
         }
         var awaitingResult = receipt.Decision.Disposition == "wait" && receipt.Evidence.Any(f => f.AwaitingResult);
+        var declaredActions = receipt.Decision.Actions.Count;
         if (!hasDependency && !awaitingResult && receipt.Decision.Disposition is "refine" or "wait" && !receipt.Decision.Actions.Any(a => a.Kind is "refine" or "clarify-scope" or "ask-implementer" or "consult" or "hire" or "spend" or "qa-disposition" or "escalate" or "ceo-hold"))
         {
-            // A wait with no declared dependency has no wake path. Assign diagnosis of the named uncertainty,
-            // rather than promising to wait for an event that nobody has been asked to produce.
+            // Ask for diagnosis when nothing owns the uncertainty.
             receipt = receipt with { Decision = receipt.Decision with { Actions = receipt.Decision.Actions.Append(
                 new ReviewAction("refine", receipt.Decision.NextGoal + " " + receipt.Decision.RevisitWhen, null,
                     Enumerable.Range(0, receipt.Evidence.Count).ToArray())).ToArray() } };
@@ -820,8 +834,7 @@ public sealed partial class SpecialistAgent
             }
             else if (action.Kind is "consult" or "refine")
             {
-                var interrupted = refs.Where(f => f.Kind == "current-execution" &&
-                    f.Detail.Contains("code=runtime.repeated_operation;", StringComparison.Ordinal)).Select(f => f.Id).ToHashSet();
+                var interrupted = refs.Where(NeedsCheckpointRepair).Select(f => f.Id).ToHashSet();
                 if (interrupted.Count > 0)
                 {
                     // Board planning advice cannot resume code. Re-read the exact stage and
@@ -845,6 +858,15 @@ public sealed partial class SpecialistAgent
                 // AdvanceProgressivePlanningAsync sends all refinement guidance on the same Story revision.
                 if (returningDraft && action.Kind == "refine" && interrupted.Count == 0) continue;
                 var scope = receipt.Story ?? "project";
+                var registry = "design-consults:" + cycle.WorkstreamId.ToString("N");
+                // An automatic diagnosis covers the whole wait. Rewording or changing
+                // citations cannot start it again. Explicit questions can target different tickets.
+                var requestBasis = ProducerPolicyFingerprint.Digest(JsonSerializer.Serialize(new {
+                    cycle.BoardId, scope, action.Kind, action.Capability, basis = consultationBasis?.Invoke() ?? receipt.Basis,
+                    tickets = i >= declaredActions ? null : refs.Where(f => f.Kind is "current-execution" or "item" or "container")
+                        .Select(f => f.Id).Distinct().Order() }));
+                var prior = await context.Platform.ReadOperatingStateAsync<DesignConsultations>(registry, token);
+                if (prior?.Payload.Requests.Any(r => r.RequestBasis == requestBasis && r.ArtifactKey != key) == true) continue;
                 var questionText = receipt.TechnicalConstraints.Count == 0 ? action.Rationale : action.Rationale +
                     "\nTechnical constraints from the Technical Director's project proposal:\n" + string.Join("\n", receipt.TechnicalConstraints);
                 var question = new WorkContributionRequest(cycle.WorkstreamId,cycle.BoardId,scope,questionText,
@@ -854,8 +876,9 @@ public sealed partial class SpecialistAgent
                 var (member,session) = await StartReviewConsultationAsync(key,action,roster,cycle,artifact,context,resolutionModel,token);
                 await TrackedCollaboration.QueueCardAsync(context,session,new("Receive scoped planning advice",action.Rationale) {
                     WorkstreamId=cycle.WorkstreamId,TeamId=cycle.TeamId,BoardId=cycle.BoardId},token);
-                await journal.MergeAsync<DesignConsultations>("design-consults:"+cycle.WorkstreamId.ToString("N"),"game.design-consults.v1",1,
-                    prior=>new((prior?.Requests??[]).Append(new(session.Id,scope,Guid.Parse(member.EmployeeId),key)).DistinctBy(w=>w.ArtifactKey).ToArray()),
+                await journal.MergeAsync<DesignConsultations>(registry,"game.design-consults.v1",1,
+                    prior=>new((prior?.Requests??[]).Append(new DesignWatch(session.Id,scope,Guid.Parse(member.EmployeeId),key)
+                        { RequestBasis = requestBasis }).DistinctBy(w=>w.ArtifactKey).ToArray()),
                     new Dictionary<string,string>(),key+":watch",token);
                 await Record(session.Id,session.Status);
             }
@@ -1025,6 +1048,7 @@ public sealed partial class SpecialistAgent
     internal sealed record DesignWatch(Guid SessionId, string Story, Guid SpecialistId, string ArtifactKey)
     {
         public Guid? ChatTurnId { get; init; }
+        public string? RequestBasis { get; init; }
     }
     internal sealed record DesignConsultations(IReadOnlyList<DesignWatch> Requests);
     private static async Task<IReadOnlyList<ReviewFact>> ReadDesignAdviceAsync(Guid project, WorkBoardDetail board, AgentRuntimeContext context, CancellationToken token)

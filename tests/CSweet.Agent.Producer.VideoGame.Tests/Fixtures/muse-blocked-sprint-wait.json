@@ -1,0 +1,17 @@
+{
+  "disposition": "wait",
+  "nextGoal": "Playable Chromium vertical slice: paddle, ball, bricks, score, lives, and restart (roadmap-epic-1.story-2), after roadmap-epic-1.story-1 prerequisites complete",
+  "nextCandidate": null,
+  "draftAhead": true,
+  "keepDraft": true,
+  "revisitWhen": "When roadmap-epic-1.story-1.task-7 is unblocked with current-commit Chromium proof of a genuine below-canvas-bottom life loss and rendered Lives=2, and task-8 and task-9 are Completed",
+  "feelSummary": "No integrated story-2 build is evidenced yet. Prerequisite Chromium runs are recorded: commit 8987916fabc58bce6ec3e2cd291264902a1732fc passed 53 scenario checks and commit 6bc44fad6a349a87fb555ca16e831c75b534502f passed 45/45, covering paddle, wall, brick, and life-loss scenarios. Try those prerequisite dist builds with the recorded Chromium scenario runner; the integrated start-play-lose-restart loop remains untested. Remaining hypothesis: life loss decrements exactly once on a genuine below-canvas-bottom pass and renders Lives=2, which the blocked review still needs to prove, and game over and restart are still pending.",
+  "actions": [
+    {
+      "kind": "proceed",
+      "rationale": "Do not select the story-2 integration yet: task-7 is Blocked pending current-commit Chromium verification that a ball top below the 600px canvas bottom decrements lives exactly once and renders Lives=2, and tasks 8 and 9 are still Pending in specialist execution.",
+      "capability": null,
+      "evidenceIndexes": [0, 1, 2]
+    }
+  ]
+}

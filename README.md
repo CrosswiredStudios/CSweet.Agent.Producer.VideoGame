@@ -1,4 +1,6 @@
-# Producer 6.33.0
+# Producer 6.33.1
+
+The Producer can wait on a blocked sprint task without asking for more planning advice. A reply can inform the next review, and a new consultation on the same issue needs a change in the underlying work. [Release notes](releases/6.33.1.md)
 
 The first runnable site can own build setup. New site consumers wait for that prerequisite, while standalone checks stay independent. The Producer checks the current binding and failed candidate before coordinating a repair. Returned staffing requests use one entry per missing ticket stage within the selected scope. For a retained manager review, install Director 0.18.1 before updating the Producer. [Release notes](releases/6.33.0.md)
 

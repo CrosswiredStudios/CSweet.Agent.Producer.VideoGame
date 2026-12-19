@@ -156,7 +156,7 @@ public sealed partial class BrickstormDeliveryTests
 
     // Script just the platform transitions used here: a deferred card becomes eligible at its due time.
     // Claim ownership and expected revisions fence every mutation, including duplicate event deliveries.
-    private sealed class PlanningCard
+    internal sealed class PlanningCard
     {
         public PersonalTodoItem Card { get; private set; }
         public List<RequeuePersonalTodoItemRequest> Requeues { get; } = [];
