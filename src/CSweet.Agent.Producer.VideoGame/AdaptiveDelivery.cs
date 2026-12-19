@@ -58,12 +58,29 @@ public sealed partial class SpecialistAgent
         if (sprint is null) return;
         var board = await context.Platform.Work.ReadBoardAsync(boardId, token);
         if (board.Items.Any(x => x.SprintId == sprint.Id)) return;
-        // A bounded tentative increment is inspectable during hiring, without inventing estimates or capacity.
-        foreach (var item in board.Items.Where(x => x.ExecutionMode == WorkItemExecutionModes.Executable &&
-                     x.SprintId is null && x.ProposalProvenance is not null && x.Status is not "Done" and not "Completed")
-                     .OrderBy(x => x.Planning?.DependencyItemIds.Count ?? 0).ThenBy(x => x.Rank).Take(8))
+        foreach (var item in DraftScope(board.Items))
             await context.Platform.Work.SetItemSprintAsync(new SetWorkItemSprintRequest(boardId, item.Id, sprint.Id,
                 item.Revision, $"producer-draft-scope:{sprint.Id:N}:{item.Id:N}"), token);
+    }
+
+    // Every prefix must be usable, even if delivery stops between two scope writes.
+    internal static IEnumerable<WorkItem> DraftScope(IReadOnlyList<WorkItem> items)
+    {
+        var available = items.Where(t => t.Status is "Done" or "Completed").Select(t => t.Id).ToHashSet();
+        var pending = items.Where(t => t.ExecutionMode == WorkItemExecutionModes.Executable &&
+                t.SprintId is null && t.ProposalProvenance is not null &&
+                t.Status is not ("Done" or "Completed" or "Cancelled" or "Blocked"))
+            .Select(t => (Ticket: t, Inputs: SchedulingInputs(t).ToArray()))
+            .OrderBy(t => t.Inputs.Length).ThenBy(t => t.Ticket.Rank).ThenBy(t => t.Ticket.Id).ToList();
+        for (var i = 0; i < 8; i++)
+        {
+            var index = pending.FindIndex(t => t.Inputs.All(available.Contains));
+            if (index < 0) yield break;
+            var ticket = pending[index].Ticket;
+            pending.RemoveAt(index);
+            available.Add(ticket.Id);
+            yield return ticket;
+        }
     }
 
     private static WorkTechnicalDelegationRecommendation AuthorRequirement(GameProposedWorkItemV1 proposal) =>

@@ -1319,12 +1319,13 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase, IPerson
                 ? acceptedHandoff.RevisionDigest : string.Empty;
             return EmptySprintCandidateScope(pendingCandidates, currentCycle, decisions, digest, roster.LeadDisplayName);
         }
+        var draft = candidates.ToDictionary(t => t.Id);
         var gapsBeforeEstimation = candidates.SelectMany(ticket => MissingDelegations(ticket)
-            .Select(requirement => SprintTicketEvidence(ticket, requirement, SprintAuthorRole(ticket)))).ToArray();
+            .Select(requirement => new SprintGap(ticket.Id, SprintTicketEvidence(ticket, requirement, SprintAuthorRole(ticket))))).ToArray();
         candidates = EligibleCandidateScope(candidates, board.Items, estimationOnly: true).ToList();
         if (candidates.Count == 0)
             return await WaitForSprintStaffingAsync(workstreamId, boardId, teamId, plannedSprint, roster,
-                gapsBeforeEstimation, context, cancellationToken);
+                draft, gapsBeforeEstimation, context, cancellationToken);
 
         var planningDigest = source.SourceFingerprint;
         var capacityDirection = await ReadCapacityDirectionAsync(item, workstreamId, boardId, planningDigest, context, cancellationToken);
@@ -1466,15 +1467,18 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase, IPerson
         candidates = board.Items.Where(t => estimated.TryGetValue(t.Id, out var prior) &&
             t.PlanningRevision == prior.PlanningRevision && PrimaryExecutionAssignment(t)?.AgentInstallationId ==
                 PrimaryExecutionAssignment(prior)?.AgentInstallationId && IsSprintCandidate(t, planningSprints,authorizedCorrections)).ToList();
-        var gaps = new List<WorkTechnicalDelegationRecommendation>();
+        var gaps = new List<SprintGap>();
         var staffed = new List<WorkItem>();
         var unspecified = new HashSet<string>();
-        foreach (var candidate in candidates)
+        var groupByStory = currentCycle.AdaptivePlanning && authorizedCorrections.Count == 0;
+        var selectedByStory = board.Items.Where(t => draft.ContainsKey(t.Id) && t.ParentItemId.HasValue &&
+                t.ExecutionMode == WorkItemExecutionModes.Executable && t.Status is not ("Completed" or "Done" or "Cancelled"))
+            .ToLookup(t => t.ParentItemId!.Value);
+        foreach (var group in candidates.GroupBy(t => groupByStory ? t.ParentItemId ?? t.Id : t.Id))
         {
-            // A new Story delivery plan binds all its task authors and reviewers. Look-ahead Stories are outside this decision.
-            var scope = currentCycle.AdaptivePlanning && authorizedCorrections.Count == 0 && candidate.ParentItemId.HasValue
-                ? board.Items.Where(t => t.ParentItemId == candidate.ParentItemId && t.ExecutionMode == WorkItemExecutionModes.Executable &&
-                    t.Status is not ("Completed" or "Done" or "Cancelled")).ToArray() : [candidate];
+            // Check each selected Story once. Include provisional siblings awaiting estimates,
+            // but leave the rest of the Story to the separate delivery plan.
+            var scope = groupByStory && group.First().ParentItemId.HasValue ? selectedByStory[group.Key] : group;
             var unknown = scope.Where(t => PrimaryExecutionAssignment(t)?.Requirements is null &&
                 t.Planning?.DelegationRecommendations.Any(d => d.StageKey == "specialist-execution") != true).ToArray();
             if (unknown.Length > 0)
@@ -1483,8 +1487,8 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase, IPerson
                 continue;
             }
             var missing = scope.SelectMany(t => MissingSprintStaff(t, actual, board.Board.ManagerOrganizationUserId,
-                currentCycle.AdaptivePlanning)).ToArray();
-            if (missing.Length == 0) staffed.Add(candidate);
+                currentCycle.AdaptivePlanning).Select(g => new SprintGap(t.Id, g))).ToArray();
+            if (missing.Length == 0) staffed.AddRange(group);
             else gaps.AddRange(missing);
         }
         var schedulable = new List<WorkItem>();
@@ -1511,7 +1515,7 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase, IPerson
                         assignedAgents = roleProposals.Select(p => new { p.Author, p.Proposal.Assumptions, p.Proposal.Blockers,
                             sourceSession = p.Session?.Id, sourceDigest = p.Evidence.Digest }) }), context, cancellationToken);
             return await WaitForSprintStaffingAsync(workstreamId, boardId, teamId, plannedSprint, actual,
-                gaps.Concat(gapsBeforeEstimation).ToArray(), context, cancellationToken);
+                draft, gaps.Concat(gapsBeforeEstimation).ToArray(), context, cancellationToken);
         }
         var structuralIssues=WorkPlanningReadiness.Validate(selectedCandidates);
         if(structuralIssues.Count>0)

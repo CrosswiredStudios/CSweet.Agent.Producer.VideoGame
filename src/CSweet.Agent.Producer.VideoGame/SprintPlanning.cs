@@ -144,12 +144,15 @@ public sealed partial class SpecialistAgent
     internal sealed record SprintStaffingAnswer(bool? CanSupportRequest, string Rationale, IReadOnlyList<string> Alternatives,
         string? VerificationOrder = null);
 
-    private static async Task<IReadOnlyList<string>> RecordSprintQualityStagesAsync(Guid board, WorkSprint sprint, AgentTeamContext roster,
-        List<WorkTechnicalDelegationRecommendation> vacancies, AgentRuntimeContext context, CancellationToken token)
+    private sealed record SprintGap(Guid TicketId, WorkTechnicalDelegationRecommendation Requirement);
+
+    private static async Task<IReadOnlyList<string>> RecordSprintQualityStagesAsync(WorkBoardDetail detail, WorkSprint sprint,
+        AgentTeamContext roster, IReadOnlyDictionary<Guid, WorkItem> draft,
+        Dictionary<(Guid Ticket, string Stage), WorkTechnicalDelegationRecommendation> vacancies,
+        AgentRuntimeContext context, CancellationToken token)
     {
-        var detail = await context.Platform.Work.ReadBoardAsync(board, token);
         var recorded = new List<string>();
-        foreach (var ticket in detail.Items.Where(t => t.SprintId == sprint.Id && t.ExecutionMode == WorkItemExecutionModes.Executable &&
+        foreach (var ticket in detail.Items.Where(t => draft.ContainsKey(t.Id) && t.SprintId == sprint.Id && t.ExecutionMode == WorkItemExecutionModes.Executable &&
             t.ProposalProvenance is not null && t.Planning is not null && t.Delivery?.DeliveryPlanId is null &&
             t.Status is not ("Done" or "Completed" or "Cancelled")))
         {
@@ -168,7 +171,7 @@ public sealed partial class SpecialistAgent
                 { PreferredSpecializationKeys = [VideoGameSpecializationKeys.BuildValidation, VideoGameSpecializationKeys.RegressionTesting] }
                     : new("quality", "game-quality-assurance", ArtifactQualityCapabilities, null, true,
                         "Independently verify the submitted evidence against the cited revision and criteria. The execution owner retains the authoritative record.");
-                await context.Platform.Work.RevisePlanningAsync(new ReviseWorkItemPlanningRequest(board, ticket.Id,
+                await context.Platform.Work.RevisePlanningAsync(new ReviseWorkItemPlanningRequest(detail.Board.Id, ticket.Id,
                     ticket.Title, ticket.Description, ticket.ParentItemId, planning with
                     { DelegationRecommendations = [.. planning.DelegationRecommendations, quality] }, ticket.Revision, ticket.PlanningRevision,
                     $"producer-quality-stage:{ticket.Id:N}:{ticket.Revision}") { ProposalProvenance = ticket.ProposalProvenance }, token);
@@ -176,22 +179,33 @@ public sealed partial class SpecialistAgent
             if (quality?.RequiredRoleKey == "game-quality-assurance" && !ticket.StageAssignments.Any(a => a.StageKey == "quality" && a.AgentInstallationId.HasValue))
             {
                 recorded.Add(ticket.Identifier ?? ticket.Title);
-                // The first estimation pass can see only previously declared gaps.
-                // Include the newly persisted check in the same request and on replay.
-                vacancies.Add(SprintTicketEvidence(ticket, quality, author));
+                // The stored delegation supersedes the inferred requirement for this exact stage.
+                vacancies[(ticket.Id, quality.StageKey)] = SprintTicketEvidence(ticket, quality, author);
             }
         }
         return recorded;
     }
 
     private async Task<PersonalTodoResult> WaitForSprintStaffingAsync(Guid project, Guid board, Guid team,
-        WorkSprint? sprint, AgentTeamContext roster, IReadOnlyList<WorkTechnicalDelegationRecommendation> gaps,
+        WorkSprint? sprint, AgentTeamContext roster, IReadOnlyDictionary<Guid, WorkItem> draft, IReadOnlyList<SprintGap> gaps,
         AgentRuntimeContext context, CancellationToken token)
     {
-        var vacancies = gaps.Where(gap => gap.RequiredRoleKey != "manager").ToList();
+        var vacancies = gaps.Where(gap => gap.Requirement.RequiredRoleKey != "manager" && draft.ContainsKey(gap.TicketId))
+            .DistinctBy(g => (g.TicketId, g.Requirement.StageKey))
+            .ToDictionary(g => (g.TicketId, g.Requirement.StageKey), g => g.Requirement);
         var scope = sprint is null ? "Selected sprint work" : $"{sprint.Name} ({sprint.Id:D})";
-        IReadOnlyList<string> qualityTickets = sprint is { Status: "Planned" } && vacancies.Any(g => g.StageKey == "quality" && g.RequiredRoleKey == "game-quality-assurance")
-            ? await RecordSprintQualityStagesAsync(board, sprint, roster, vacancies, context, token) : [];
+        IReadOnlyList<string> qualityTickets = [];
+        if (sprint is { Status: "Planned" })
+        {
+            var detail = await context.Platform.Work.ReadBoardAsync(board, token);
+            var current = detail.Items.Count(t => draft.TryGetValue(t.Id, out var original) &&
+                t.SprintId == original.SprintId && t.PlanningRevision == original.PlanningRevision &&
+                t.ExecutionMode == WorkItemExecutionModes.Executable && t.Status is not ("Done" or "Completed" or "Cancelled"));
+            if (current != draft.Count)
+                return PersonalTodoResult.RetryLater("The draft changed during staffing. Reassess the current sprint tickets.");
+            if (vacancies.Values.Any(g => g.StageKey == "quality" && g.RequiredRoleKey == "game-quality-assurance"))
+                qualityTickets = await RecordSprintQualityStagesAsync(detail, sprint, roster, draft, vacancies, context, token);
+        }
         string[] coverageAlternatives = qualityTickets.Count == 0 ? [] : [
             $"Reuse was assessed against the quality delegation on {string.Join(", ", qualityTickets)}. Engineering and technical review remain assigned independently. Covering verification with either requires an independent assignee eligible for game-quality-assurance; no eligible installation covers this gap on the current roster.",
             "Sequence verification after each output is submitted. Sprint readiness requires an eligible quality assignee before dispatch. Deferring the assignment delays the selected tickets."
@@ -204,7 +218,7 @@ public sealed partial class SpecialistAgent
             var scheduled = proposedRoles.Any(r => r.RoleKey == "game-quality-assurance" && HasQualitySchedule(r.Timing));
             var facts = new { mixed, scheduled, returned.Id, returned.DecisionComment, previous = returned.Deltas, proposedRoles, scope, evidence,
                 recordedQualityDelegations = qualityTickets, assessedAlternatives = coverageAlternatives, roster.Members };
-            var key = AgentOperatingStateKey.Create("producer-sprint-staffing-answer.v4", facts);
+            var key = AgentOperatingStateKey.Create("producer-sprint-staffing-answer.v5", facts);
             var answer = await PitchProtocol.CachedAsync(key, context, async () =>
             {
                 var provider = Settings.GetGuid("llmProviderId") ?? throw new InvalidOperationException("Configure the Producer staffing provider.");
@@ -242,9 +256,10 @@ public sealed partial class SpecialistAgent
             if (answer.CanSupportRequest == false) unresolved = answer.Rationale;
             return answer with { Alternatives = coverageAlternatives.Concat(answer.Alternatives).Distinct().ToArray() };
         }
-        var review = await ProposeCoverageAsync(project, board, roster, vacancies, context, token, sprintScope: scope, answerReview: AnswerReview);
+        var review = await ProposeCoverageAsync(project, board, roster, vacancies.Values.ToArray(), context, token, sprintScope: scope, answerReview: AnswerReview);
         if (unresolved is not null) return PersonalTodoResult.Blocked($"Sprint staffing review {review!.Id:D} remains unresolved. {unresolved}");
-        var details = string.Join(" ", gaps.Select(gap => gap.Rationale).Distinct());
+        var details = string.Join(" ", vacancies.Values.Concat(gaps.Select(g => g.Requirement)
+            .Where(r => r.RequiredRoleKey == "manager")).Select(gap => gap.Rationale).Distinct());
         var due = DateTimeOffset.UtcNow.Add(CoordinationReviewDelay);
         if (review is { Status: "Pending" })
             return PersonalTodoResult.WaitingUntil(due,

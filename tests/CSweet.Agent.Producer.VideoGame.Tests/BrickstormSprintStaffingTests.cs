@@ -8,6 +8,32 @@ namespace CSweet.Agent.Producer.VideoGame.Tests;
 
 public sealed partial class BrickstormDeliveryTests
 {
+    [Fact]
+    public void Draft_limit_keeps_prerequisites_before_consumers_and_skips_unresolvable_inputs()
+    {
+        var ids = Enumerable.Range(1, 16).ToDictionary(i => i, _ => Guid.NewGuid());
+        var board = Guid.NewGuid();
+        WorkItem Ticket(int number, params int[] inputs) =>
+            new(ids[number], board, null, null, "Task", $"Ticket {number}", "", "Ready", "High", null, number, 1, null)
+            {
+                ProposalProvenance = new(Guid.NewGuid(), "accepted", number.ToString()),
+                Planning = new(["Implement"], ["Verify"]) { DependencyItemIds = inputs.Select(n => ids[n]).ToArray() }
+            };
+        // 9 has fewer direct dependencies than 8 but requires 8. Missing, circular and
+        // already scheduled inputs must not consume a slot in the provisional eight.
+        WorkItem[] boardItems = [Ticket(1), Ticket(2), Ticket(3), Ticket(4), Ticket(5), Ticket(6), Ticket(7, 10),
+            Ticket(8, 1, 2, 3, 4, 5), Ticket(9, 1, 2, 3, 8), Ticket(10) with { Status = "Completed" },
+            Ticket(11, 12), Ticket(12, 11), Ticket(13, 16), Ticket(14, 15), Ticket(15) with { SprintId = Guid.NewGuid() }];
+        var selected = SpecialistAgent.DraftScope(boardItems.Reverse().ToArray()).ToArray();
+        Assert.Equal(Enumerable.Range(1, 8).Select(n => ids[n]), selected.Select(t => t.Id));
+        var available = new HashSet<Guid> { ids[10] };
+        foreach (var ticket in selected)
+        {
+            Assert.All(ticket.Planning!.DependencyItemIds, id => Assert.Contains(id, available));
+            Assert.True(available.Add(ticket.Id));
+        }
+    }
+
     [Theory, Trait("Category", "AgentHarness")]
     [InlineData(false, true)]
     [InlineData(true, true)]
