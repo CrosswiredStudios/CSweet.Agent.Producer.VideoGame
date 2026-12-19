@@ -14,7 +14,7 @@ public sealed class BuildRecoveryTests
     public async Task CoordinateRepositoryRepairOnlyForCurrentDeclaration(bool changed, string action)
     {
         var failure = new PipelineFailure(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
-            new string('a', 40), ".csweet/pipeline.json", "12", "repository-build-failed", "Missing declaration", 0);
+            new string('a', 40), ".csweet/pipeline.json", "12", "pipeline-declaration-missing", "Missing declaration", 0);
         var runtime = new AgentTestRuntime().RegisterCapability<ReadProjectPipeline, ProjectPipelineSnapshot>(
             ProjectPipelineCapabilities.Read, (request, _) => Task.FromResult(new ProjectPipelineSnapshot(request.WorkstreamId,
                 [new(failure.RepositoryId, 1, "Active", null, ".") { Execution = new(changed ? "changed.json" : failure.RecipeKey) }],

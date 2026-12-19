@@ -1,6 +1,6 @@
-# Producer 6.31.1
+# Producer 6.32.0
 
-Draft sprints select prerequisites before their consumers. Returned staffing requests use one entry per missing ticket stage within the selected scope. For a retained manager review, install Director 0.18.1 before updating the Producer. [Release notes](releases/6.31.1.md)
+The first runnable site can own build setup. New site consumers wait for that prerequisite, while standalone checks stay independent. The Producer checks the current binding and failed candidate before coordinating a repair. Returned staffing requests use one entry per missing ticket stage within the selected scope. For a retained manager review, install Director 0.18.1 before updating the Producer. [Release notes](releases/6.32.0.md)
 
 When a rejection has no repairable source, check whether a dependent story already owns the evidence. Request a fresh review through Headquarters when the exact transfer is eligible. For missing work, request a scoped proposal, check it against the approved brief and existing board, and route published additions to estimation. Keep independent acceptance and approval requirements in force.
 

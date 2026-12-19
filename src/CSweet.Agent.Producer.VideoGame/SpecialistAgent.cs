@@ -1990,6 +1990,11 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase, IPerson
         IEnumerable<string> Constraints(GameProposedWorkItemV1 item)
         {
             var shared = designer.DesignConstraints.Concat(technical.TechnicalConstraints);
+            // A non-adaptive outline publishes its shared constraints to every task.
+            // Keep the repository setup instructions scoped to their selected owner.
+            if (evidence is { Adaptive: false, RepositorySetupTaskKey: { } setupOwner } &&
+                item.ProposalKey == setupOwner)
+                shared = shared.Concat(evidence.TaskConstraints?.GetValueOrDefault(setupOwner) ?? []);
             if (evidence?.Adaptive == true && !IsScopeContainer(item))
             {
                 // The brief and its acceptance criteria travel with the ticket, including for older proposals.
@@ -2017,6 +2022,10 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase, IPerson
                 string.IsNullOrWhiteSpace(x.Title) || x.AcceptanceCriteria.Count == 0))
             throw new InvalidOperationException("Reconciled planning must contain substantive, testable work proposals.");
         var known = proposals.Select(x => x.ProposalKey).ToHashSet(StringComparer.Ordinal);
+        // Add the build prerequisite only to new site consumers in the same Story.
+        // Preserve retained tickets, standalone tools and the approved criteria.
+        if (evidence?.RepositorySetupTaskKey is string setupKey)
+            TicketVerification.OrderBuildConsumers(proposals, setupKey, retainedByKey.Contains);
         if (proposals.Any(x => x.DependencyProposalKeys.Any(key => !known.Contains(key)) ||
                                (x.ParentProposalKey is not null && !known.Contains(x.ParentProposalKey))))
             throw new InvalidOperationException("Reconciled planning contains unresolved dependency or parent keys.");

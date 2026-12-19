@@ -9,6 +9,24 @@ namespace CSweet.Agent.Producer.VideoGame;
 /// </summary>
 internal static class TicketVerification
 {
+    internal static void OrderBuildConsumers(List<GameProposedWorkItemV1> proposals,
+        string ownerKey, Func<string, bool> retained)
+    {
+        var web = proposals.Where(x => x.BrowserVerification is GameBrowserVerification.Canvas or GameBrowserVerification.Page &&
+            SpecialistAgent.ProposalDeliveryKind(x.AccountableRoleKey) == "Code").ToArray();
+        if (web.FirstOrDefault(x => x.ProposalKey == ownerKey) is not { ParentProposalKey: not null } owner) return;
+        // Never turn a transitive prerequisite into its own consumer.
+        var upstream = new HashSet<string>(StringComparer.Ordinal) { ownerKey };
+        var pending = new Stack<string>(owner.DependencyProposalKeys);
+        var byKey = proposals.ToDictionary(t => t.ProposalKey, StringComparer.Ordinal);
+        while (pending.TryPop(out var key))
+            if (upstream.Add(key) && byKey.TryGetValue(key, out var source))
+                foreach (var dependency in source.DependencyProposalKeys) pending.Push(dependency);
+        foreach (var task in web.Where(t => t.ParentProposalKey == owner.ParentProposalKey &&
+            !upstream.Contains(t.ProposalKey) && !retained(t.ProposalKey) && !t.DependencyProposalKeys.Contains(ownerKey)))
+            proposals[proposals.IndexOf(task)] = task with { DependencyProposalKeys = [.. task.DependencyProposalKeys, ownerKey] };
+    }
+
     internal static IReadOnlyList<WorkItemVerificationRequirement>? ForPublication(
         GameProposedWorkItemV1 task, WorkItemPlanningSpecification? prior)
     {

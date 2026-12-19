@@ -33,6 +33,7 @@ public sealed partial class SpecialistAgent
     {
         public bool Adaptive { get; init; }
         public IReadOnlyDictionary<string, string[]>? TaskConstraints { get; init; }
+        public string? RepositorySetupTaskKey { get; init; }
         public string? ReviewedDirectionsDigest { get; init; }
         public IReadOnlyList<string>? ReviewedAuthorityQuestions { get; init; }
         public IReadOnlyList<PlanningFollowUp>? PlanningFollowUps { get; init; }

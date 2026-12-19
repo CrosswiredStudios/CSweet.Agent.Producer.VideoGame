@@ -5,6 +5,25 @@ namespace CSweet.Agent.Producer.VideoGame.Tests;
 
 public sealed class TicketVerificationTests
 {
+    [Fact, Trait("Category", "AgentHarness")]
+    public void Only_new_site_consumers_wait_for_the_first_runnable_build()
+    {
+        var harness = Proposal(GameBrowserVerification.None, []) with { ProposalKey = "harness" };
+        var site = Proposal(GameBrowserVerification.Page, []) with { ParentProposalKey = "story", ProposalKey = "site", DependencyProposalKeys = ["harness"] };
+        var play = Proposal(GameBrowserVerification.Canvas, []) with { ParentProposalKey = "story", ProposalKey = "play" };
+        var tools = harness with { ProposalKey = "tools" };
+        var items = new List<GameProposedWorkItemV1> { harness, site, play, tools,
+            play with { ProposalKey = "retained" }, play with { ParentProposalKey = "other", ProposalKey = "other-play" } };
+        for (var pass = 0; pass < 2; pass++)
+            TicketVerification.OrderBuildConsumers(items, "site", key => key == "retained");
+        Assert.Equal(["site"], items[2].DependencyProposalKeys);
+        Assert.Equal(["harness"], items[1].DependencyProposalKeys);
+        Assert.Empty(items[0].DependencyProposalKeys);
+        Assert.Empty(items[3].DependencyProposalKeys);
+        Assert.Empty(items[4].DependencyProposalKeys);
+        Assert.Empty(items[5].DependencyProposalKeys);
+    }
+
     [Fact]
     public void Canvas_requires_a_browser_smoke_with_a_visible_canvas()
     {
