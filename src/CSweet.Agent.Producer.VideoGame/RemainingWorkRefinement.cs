@@ -20,7 +20,7 @@ public sealed partial class SpecialistAgent
 
     private async Task<PersonalTodoResult> RefineApprovedInputsAsync(RefinementBasis cycle,
         ProducerAcceptedHandoff handoff, string basis, string reason, AgentRuntimeContext context, CancellationToken ct,
-        Func<IReadOnlyList<Guid>, Task>? onPublished = null)
+        Func<IReadOnlyList<Guid>, Task>? onPublished = null, Func<Task<bool>>? correctionCurrent = null)
     {
         var roster = await ReadManagerTeamAsync(cycle.TeamId, context, ct, cycle.WorkstreamId);
         var contributor = roster is null ? null : SelectRoleMember(roster, VideoGameRoleKeys.TechnicalDirector);
@@ -64,6 +64,8 @@ public sealed partial class SpecialistAgent
         var inputRequest = intent.Request;
         var draft = artifact.Payload.Deserialize<WorkRefinementDraft>(new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
         ScopedWorkRefinement.Validate(draft, inputRequest);
+        if (correctionCurrent != null && !draft.Items.Any(i => inputRequest.Kinds.Any(k => k.Kind == i.Kind && k.Executable)))
+            return PersonalTodoResult.Blocked("The corrective proposal needs an executable assignment before publication.");
         var source = await ScopedWorkRefinement.ReadSourceAsync(inputRequest, context.Platform, ct);
         var currentBoard = await context.Platform.Work.ReadBoardAsync(cycle.BoardId, ct);
         var ownEffects = currentBoard.Items.Where(i => i.ProposalProvenance?.CoordinationSessionId == current.Id && i.ProposalProvenance.ArtifactDigest == artifact.Digest).ToArray();
@@ -76,6 +78,8 @@ public sealed partial class SpecialistAgent
                     Normalize = j => !string.IsNullOrWhiteSpace(j.Reason) ? j : throw new AgentModelJsonException("Explain the scope judgment.") }, ct);
         }, context, ct);
         if (!judgment.WithinApprovedScope) return PersonalTodoResult.Blocked("The retained refinement needs reconciliation with its owner: " + judgment.Reason);
+        if (correctionCurrent != null && !await correctionCurrent())
+            return PersonalTodoResult.Blocked("The rejected candidate, finding or planning authority changed during review. Reconcile before publication.");
         var publication = await DurableWorkHandoff.GetOrCreateAsync(AgentOperatingStateKey.Create("remaining-work-publication:v1", new { key, artifact.Digest }), "work.refinement-publication.v1", async () =>
             new MissingWorkPublication(await ScopedWorkRefinement.PublishAsync(inputRequest, draft, key + ":" + artifact.Digest, context, ct, new(current.Id, artifact.Digest, key))), context, ct);
         if (onPublished is not null) await onPublished(publication.ItemIds);

@@ -1,8 +1,10 @@
-# Producer 6.30.0
+# Producer 6.31.0
+
+When a rejection has no repairable source, check whether a dependent story already owns the evidence. Request a fresh review through Headquarters when the exact transfer is eligible. For missing work, request a scoped proposal, check it against the approved brief and existing board, and route published additions to estimation. Keep independent acceptance and approval requirements in force.
 
 Check the current pipeline and exact failed build before coordinating a retry or repair. Stale requests and exhausted retries require review. Recovery checks the active repository declaration or retained recipe and preserves independent QA.
 
-The Producer waits for project pipeline readiness when sprint preflight identifies a build dependency and checks again before starting. [Release notes](releases/6.30.0.md)
+The Producer waits for project pipeline readiness when sprint preflight identifies a build dependency and checks again before starting. [Release notes](releases/6.31.0.md)
 
 The Producer can request provisional estimates during an active sprint and recheck the scope after completion. [Release notes](releases/6.28.1.md)
 
