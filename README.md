@@ -1,4 +1,6 @@
-# Producer 6.35.0
+# Producer 6.35.1
+
+[Version 6.35.1](releases/6.35.1.md) · This compatibility release pairs the Producer with Director 0.19.1 for production brief handoffs. It retains the gate selection and evidence review behavior of 6.35.0. No Producer code or permissions changed.
 
 The accountable Producer uses `platform.workstream.lifecycle.advance.v1` to record one verified phase at a time for the game production profile. Review this grant in Installed Agents after updating Headquarters. Gate decisions (`com.csweet.workstream.gate.decided.v1`), evaluation results and ordinary attention reviews trigger a fresh portfolio check. Existing active projects retain their boards, planning history and approvals.
 
@@ -235,7 +237,7 @@ Ticket assignment uses exact roles as hard boundaries, required skills and capab
 ## Contract
 
 - Package ID: `com.csweet.video-game-producer`
-- Version: `6.35.0`
+- Version: `6.35.1`
 
 Project proposal drafts include descriptive `profileData` so manager-requested genre, platform and
 accessibility corrections can reach the submitted proposal. Revision recovery rereads the exact
