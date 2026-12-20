@@ -1,4 +1,4 @@
-using CrosswiredStudios.VideoGame.AgentKit;
+using CSweet.Agent.SDK;
 
 namespace CSweet.Agent.Producer.VideoGame.Tests;
 
@@ -13,7 +13,7 @@ public sealed class SubstantiveOutputValidatorTests
     [InlineData("The final palette is to be decided by the art director.")]
     [InlineData("```js\n// TODO: wire input\n```")]
     public void LegitimateContentIsNotAPlaceholder(string text) =>
-        Assert.Null(SubstantiveOutputValidator.FindIssue(Body + text));
+        Assert.Null(DocumentOutput.FindIssue(Body + text));
 
     [Theory]
     [InlineData("## Risks\nTODO: fill in")]
@@ -24,5 +24,5 @@ public sealed class SubstantiveOutputValidatorTests
     [InlineData("Release date (TBD)")]
     public void UnresolvedMarkersAreRejected(string text) =>
         Assert.StartsWith("The deliverable contains unresolved placeholder text",
-            SubstantiveOutputValidator.FindIssue(Body + text));
+            DocumentOutput.FindIssue(Body + text));
 }

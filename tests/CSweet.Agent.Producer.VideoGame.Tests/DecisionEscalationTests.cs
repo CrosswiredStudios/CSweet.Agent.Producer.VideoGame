@@ -153,7 +153,8 @@ public sealed class DecisionEscalationTests
         Assert.Null(SpecialistAgent.UnhandledBlockerEscalation(Guid.NewGuid(), Guid.NewGuid(), Item(running), running with { Status = "Running" }, DateTimeOffset.UtcNow));
         Assert.Null(SpecialistAgent.UnhandledBlockerEscalation(Guid.NewGuid(), Guid.NewGuid(), Item(running), null, DateTimeOffset.UtcNow));
         const string format = "The deliverable contains unresolved placeholder text: todo.";
-        var correctable = Stopped(maximum: 3) with { LatestOutcome = new(Guid.NewGuid(), Guid.NewGuid(), WorkExecutionDispositions.Blocked, "blocked", format,
+        var current = Stopped(maximum: 3);
+        var correctable = current with { LatestOutcome = new(current.Id, Guid.NewGuid(), WorkExecutionDispositions.Blocked, "blocked", format,
             JsonSerializer.SerializeToElement(new { }), [], [format]) };
         Assert.Null(SpecialistAgent.UnhandledBlockerEscalation(Guid.NewGuid(), Guid.NewGuid(), Item(correctable), correctable, DateTimeOffset.UtcNow));
     }

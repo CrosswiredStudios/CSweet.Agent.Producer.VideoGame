@@ -521,7 +521,8 @@ public sealed partial class SpecialistAgent
                     "Refine this increment against the approved Epic. State assumptions about pending prerequisites and how to verify them. This request grants no execution authority.",
                     ["The exact frozen scope outline is preserved.", "Only the requested Story is detailed.", "Every original criterion survives in execution/QA tasks."],
                     "Refine Story " + storyKey + (pin is null ? " within the existing approved scope." : " using the attached planning review.") +
-                        " Other Stories stay planned; no new creative approval or completed work is inferred.",
+                        " Other Stories stay planned; no new creative approval or completed work is inferred." +
+                        PlanningResponseRequirements("video-game.production.technical-delivery-proposal.v1", true),
                     BoundedMutationKey("progressive-story:" + OwnershipContractRevision + ":" + evidence.ScopeKey + ":" + evidence.OutlineDigest + ":" + storyKey + (evidence.Adaptive ? ":" + draftBasis + ":" + parentDigest : "") + RegenerationSuffix(progress.StoryRetries)),
                     ProgressiveRequestArtifact(cycle, members, request, title, pin)), token);
             }

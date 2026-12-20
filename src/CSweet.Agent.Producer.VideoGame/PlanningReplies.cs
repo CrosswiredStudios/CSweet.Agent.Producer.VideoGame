@@ -7,6 +7,35 @@ namespace CSweet.Agent.Producer.VideoGame;
 
 public sealed partial class SpecialistAgent
 {
+    private const string GeneratorFailureCode = "[csweet.planning.generator]";
+    private static string PlanningResponseRequirements(string type, bool progressive)
+    {
+        var technical = type == "video-game.production.technical-delivery-proposal.v1";
+        var fields = technical
+            ? "GameTechnicalDeliveryProposalV1 with DeliveryItems, FeasibilityFindings, TechnicalConstraints, OpenFeasibilityDecisions"
+            : "GameDesignerBacklogProposalV1 with PlayerOutcomes, DesignConstraints, OpenCreativeDecisions";
+        return $" Return a final {type} artifact (1.0, page 1, key = PlanningFingerprint). " +
+            $"Use CSweet.Agent.SDK.VideoGame.Contracts 2.0 {fields}, the original Cycle and ProposalDigest. " +
+            "Use GameProposedWorkItemV1. Milestones are roots, features/content name a milestone ParentProposalKey, " +
+            "and tasks name a story parent. Supply arrays even when empty." +
+            (progressive ? " Include progressivePlanning evidence for this phase, binding the supplied scope, outline, directions and requested story when present. Supply repositorySetupTaskKey for the site setup owner when applicable, including selected recipes. Identify direct inputs in DependencyProposalKeys. An adaptive outline may contain milestones alone." : "") +
+            (technical ? $" Only if your own generation or validation fails, return Blocked and prefix the diagnostic with {GeneratorFailureCode}. Describe missing decisions or inputs separately without this prefix." : "");
+    }
+
+    private static string BoardResponseRequirements(string type)
+    {
+        var fields = type switch
+        {
+            "video-game.production.role-estimate-request.v1" =>
+                "GameRoleEstimateCapacityProposalV1. Copy BoardId, RoleKey, PlanningRevision and PlanningDigest. " +
+                "Include Estimates (one WorkItemId, EstimatePoints and Confidence per requested item), AvailableSprintCapacity, Assumptions, Blockers and ProposalDigest.",
+            "video-game.production.qa-readiness-request.v1" =>
+                "GameQaSprintReadinessAssessmentV1. Copy PlanningRevision and PlanningDigest. Include SprintId (empty UUID before sprint creation), Ready, ReadyWorkItemIds, Findings (WorkItemId, Code, Blocking, Finding) and AssessmentDigest.",
+            _ => null
+        };
+        return fields is null ? "" : $" Return a final {ReplyTypes(type).Single()} artifact (1.0, page 1, supplied request key) using CSweet.Agent.SDK.VideoGame.Contracts 2.0 {fields}";
+    }
+
     internal static string StoppedPlanningDescription(params AgentCoordinationSession[] sessions)
     {
         var stopped = sessions.DistinctBy(s => s.Id)
@@ -53,7 +82,7 @@ public sealed partial class SpecialistAgent
             x.Disposition == "Blocked" && x.Content.StartsWith(
                 "Technical planning could not produce a valid proposal after ", StringComparison.Ordinal) ||
             x.SpeakerOrganizationUserId == session.Target.OrganizationUserId && x.Disposition == "Blocked" &&
-            (x.Content.StartsWith("[csweet.planning.generator]", StringComparison.Ordinal) ||
+            (x.Content.StartsWith(GeneratorFailureCode, StringComparison.Ordinal) ||
              x.Content.StartsWith("Progressive planning is blocked;", StringComparison.Ordinal) ||
              x.Content.StartsWith("Page failed after three attempts:", StringComparison.Ordinal)));
 

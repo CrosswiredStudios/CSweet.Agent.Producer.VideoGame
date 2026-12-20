@@ -420,7 +420,9 @@ public sealed partial class SpecialistAgent
     {
         if (stage is null || item.Status is not ("Blocked" or "Failed") || stage.Status is not ("Blocked" or "Failed")) return null;
         if (now - stage.UpdatedAt < UnhandledBlockerGrace) return null;
-        if (CorrectableDeliveryRetry(boardId, executionId, stage) is not null) return null; // I retry those myself.
+        // Repeated draft failures can already have an accepted retry receipt. A replay
+        // cannot unblock them, so allow the normal owner escalation after the grace period.
+        if (stage.AttemptCount == 1 && CorrectableDeliveryRetry(boardId, executionId, stage) is not null) return null;
         var reason = new[] { stage.LatestOutcome?.Summary, stage.LastError, stage.LastSummary, item.BlockedReason }
             .FirstOrDefault(x => !string.IsNullOrWhiteSpace(x))?.Trim() ?? "No reason was recorded on the stage.";
         var id = item.ItemIdentifier;
@@ -432,34 +434,29 @@ public sealed partial class SpecialistAgent
         return ($"{DecisionEscalationPrefix}{stage.Id:N}:stalled:{stage.AttemptCount}:{AcceptanceDigest(reason)[..16]}", content);
     }
 
-    // Rejections raised by the specialist's own deliverable validator (SubstantiveOutputValidator). They describe
-    // the generated document, not missing evidence, authority or QA, so another generation attempt can fix them.
-    private static readonly string[] CorrectableDeliverableFailures =
-    [
-        "The deliverable is missing required section '",
-        "The deliverable contains unresolved placeholder text",
-        "The durable deliverable is too short to be substantive"
-    ];
-
-    internal static bool IsCorrectableDeliverableFailure(string reason) =>
-        CorrectableDeliverableFailures.Any(prefix => reason.StartsWith(prefix, StringComparison.Ordinal));
+    // Read retained, pre-diagnostic outcomes only. An explicit diagnostic always wins.
+    // Keep the original key for an already recorded retry after upgrade or restart.
+    private static bool LegacyDraftFailure(WorkExecutionOutcomeV1 outcome) =>
+        outcome.Diagnostics is [var message] && message == outcome.Summary &&
+        outcome.Evidence is [] && outcome.Output.ValueKind == JsonValueKind.Object &&
+        !outcome.Output.EnumerateObject().Any() &&
+        (message == "The durable deliverable is too short to be substantive." ||
+         message.StartsWith("The deliverable is missing required section '", StringComparison.Ordinal) &&
+             message.EndsWith("'.", StringComparison.Ordinal) ||
+         message.StartsWith("The deliverable contains unresolved placeholder text: ", StringComparison.Ordinal));
 
     internal static RetryWorkStageExecutionRequest? CorrectableDeliveryRetry(Guid boardId, Guid executionId, WorkStageExecutionResponse stage)
     {
-        // Retry structural generation failures. Executor-update recovery belongs to the
-        // platform, which can verify the installed version against the actual failed attempt.
-        // Never retry missing real-world evidence, authority,
-        // failed QA, or unavailable dependencies. The host still enforces current ownership and budget.
-        var reason = stage.LatestOutcome?.Summary;
-        if (stage.Status != "Blocked" || stage.StageKey != "specialist-execution" ||
-            stage.PrincipalKind != "AgentInstallation" || stage.AgentInstallationId is null ||
-            stage.LatestOutcome?.Disposition != WorkExecutionDispositions.Blocked ||
-            stage.AssignmentRevision < 1 || stage.AttemptCount < 1 || stage.AttemptCount >= stage.MaximumAttempts ||
-            reason is null) return null;
-        if (!IsCorrectableDeliverableFailure(reason)) return null;
-        // Deliberately independent of attempt number: duplicates, reconnects, and a repeated identical
-        // formatting defect reuse the host's receipt instead of repeatedly spending attempts.
-        var key = $"producer-format-retry:{stage.Id:N}:{AcceptanceDigest(reason)}";
+        if (stage is not { Status: "Blocked", StageKey: "specialist-execution", StageType: "AgentExecution",
+            PrincipalKind: "AgentInstallation", AgentInstallationId: { } installation, AssignmentRevision: > 0,
+            AttemptCount: > 0, LatestOutcome: { Disposition: WorkExecutionDispositions.Blocked, OutcomeCode: "blocked" } outcome } ||
+            installation == Guid.Empty || outcome.StageExecutionId != stage.Id || outcome.AttemptId == Guid.Empty ||
+            stage.AttemptCount >= stage.MaximumAttempts || string.IsNullOrWhiteSpace(outcome.Summary)) return null;
+        var structured = WorkExecutionDiagnostics.IsDraftCorrection(outcome, stage.Id);
+        if (!structured && !LegacyDraftFailure(outcome)) return null;
+        // A single automatic correction per assignment. Rephrasing the same failure cannot buy another retry.
+        var key = structured ? $"producer-draft-retry:{stage.Id:N}:{stage.AssignmentRevision}"
+            : $"producer-format-retry:{stage.Id:N}:{AcceptanceDigest(outcome.Summary)}";
         return new(boardId, executionId, stage.Id, key,
             "Retry the deliverable that failed its own structural validation within the existing stage attempt budget; substantive acceptance remains required.")
         { ExpectedAssignmentRevision = stage.AssignmentRevision };

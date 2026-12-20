@@ -1,7 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using CSweet.Agent.SDK;
 using CSweet.Agent.SDK.WorkManagement;
 using CSweet.WorkManagement.Contracts;
@@ -89,47 +88,6 @@ public static class SpecialistAssignmentValidator
     private static bool IsSha256(string value) => value.Length == 64 && value.All(Uri.IsHexDigit);
 }
 
-public static class SubstantiveOutputValidator
-{
-    // Only unmistakable unresolved markers count. Ordinary prose ("placeholder art", "to be decided by
-    // QA", a review rule forbidding `TODO` comments) is legitimate deliverable content, and fenced or
-    // inline code is never scanned.
-    private static readonly Regex[] PlaceholderMarkers =
-    [
-        new(@"(?m)(^|[\s(\[|*_])(TODO|TBD|FIXME)(?=\s*([:)\]|]|$))", RegexOptions.CultureInvariant),
-        new(@"lorem ipsum", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant),
-        new(@"\[\s*(insert|add|fill in|placeholder)\b[^\]\n]*\]", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant),
-        new(@"<\s*(insert|fill in|placeholder)\b[^>\n]*>", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant),
-        new(@"\binsert (here|text|details|content)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)
-    ];
-    private static readonly Regex CodeBlocks = new(@"(```|~~~)[\s\S]*?(\1|$)", RegexOptions.CultureInvariant);
-    private static readonly Regex InlineCode = new(@"`[^`\n]*`", RegexOptions.CultureInvariant);
-
-    /// <summary>Returns why a deliverable is not substantive, or null when it passes.</summary>
-    public static string? FindIssue(string markdown, params string[] requiredSections)
-    {
-        if (string.IsNullOrWhiteSpace(markdown) || markdown.Length < 800)
-            return "The durable deliverable is too short to be substantive.";
-        var prose = InlineCode.Replace(CodeBlocks.Replace(markdown, " "), " ");
-        foreach (var marker in PlaceholderMarkers)
-        {
-            var match = marker.Match(prose);
-            if (match.Success)
-                return $"The deliverable contains unresolved placeholder text: {match.Value.Trim()}.";
-        }
-        var normalized = markdown.ToLowerInvariant();
-        foreach (var section in requiredSections)
-            if (!normalized.Contains(section.ToLowerInvariant(), StringComparison.Ordinal))
-                return $"The deliverable is missing required section '{section}'.";
-        return null;
-    }
-
-    public static void RequireSubstantiveMarkdown(string markdown, params string[] requiredSections)
-    {
-        if (FindIssue(markdown, requiredSections) is { } issue) throw new InvalidOperationException(issue);
-    }
-}
-
 public sealed class SpecialistBoardReporter(PlatformCapabilityClient platform)
 {
     public Task<WorkItemComment> ProgressAsync(WorkExecutionAssignment assignment, string summary, CancellationToken token) =>
@@ -177,7 +135,6 @@ public abstract class VideoGameManagerAgentBase : CSweetManagerAgentBase
     public string DeclaredRoleKey => RoleKey;
     protected abstract string ArtifactTypeKey { get; }
     protected abstract string RolePrompt { get; }
-    protected abstract IReadOnlyList<string> RequiredSections { get; }
     public string PrimaryCapability => WorkManagementCapabilityNames.ExecutionRun;
 
     protected override AgentConfigurationBuilder Configure(AgentConfigurationBuilder builder) => builder
@@ -395,38 +352,13 @@ public abstract class VideoGameManagerAgentBase : CSweetManagerAgentBase
             $"{RoleKey} accepted stage {assignment.StageExecutionId:D}, attempt {assignment.AttemptId:D}.", cancellationToken);
         try
         {
-            var grounding = new List<object>();
-            foreach (var input in package.Members)
-            {
-                var document = await context.Platform.Artifacts.GetAsync(input.ArtifactId, cancellationToken);
-                var inputRevision = document.Revisions.SingleOrDefault(x => x.Id == input.AcceptedRevisionId)
-                    ?? throw new InvalidOperationException($"Exact artifact revision {input.AcceptedRevisionId:D} is unavailable.");
-                if (!string.Equals(inputRevision.ContentSha256, input.Sha256, StringComparison.OrdinalIgnoreCase))
-                    throw new InvalidOperationException($"Artifact revision {input.AcceptedRevisionId:D} no longer matches its assigned hash.");
-                grounding.Add(new { input.TypeKey, input.ArtifactId, RevisionId = input.AcceptedRevisionId, input.Sha256, inputRevision.Content });
-            }
+            var sources = await DocumentEvidence.ReadAsync(canonicalInput.Planning, context, cancellationToken);
             var provider = Settings.GetGuid("llmProviderId")
                 ?? throw new InvalidOperationException("A brokered LLM provider must be configured.");
-            var client = context.CreateChatClient(new AgentLlmSelection(provider, Settings.GetString("llmModel"),
+            using var client = context.CreateChatClient(new AgentLlmSelection(provider, Settings.GetString("llmModel"),
                 new AgentLlmInvocationContext(null, null, $"video-game-specialist:{RoleKey}")));
-            List<ChatMessage> messages = [
-                new ChatMessage(ChatRole.System, $"{RolePrompt}\nYou own only {RoleKey} accountability. Produce concrete, testable Markdown with explicit decisions, dependencies, acceptance evidence, and no placeholders. Do not absorb another specialist's accountability."),
-                new ChatMessage(ChatRole.User, $"Authoritative stage instructions:\n{assignment.Instructions}\n\nRequirements:\n{JsonSerializer.Serialize(canonicalInput.Planning.Requirements)}\n\nAcceptance criteria:\n{JsonSerializer.Serialize(canonicalInput.Planning.AcceptanceCriteria)}\n\nExact approved package {package.PackageId:D} v{package.Version} ({package.Sha256}):\n{JsonSerializer.Serialize(grounding)}\n\nPrior outcomes:\n{JsonSerializer.Serialize(assignment.PriorOutcomes)}\n\nExisting evidence:\n{JsonSerializer.Serialize(assignment.Evidence)}")
-            ];
-            var response = await context.Platform.Calendar.GetResponseAsync(client, messages, ResponseOptions(), cancellationToken);
-            var markdown = response.Text ?? string.Empty;
-            if (SubstantiveOutputValidator.FindIssue(markdown, RequiredSections.ToArray()) is { } draftIssue)
-            {
-                // One bounded self-correction: the author fixes its own draft instead of blocking the sprint
-                // on a problem it can resolve. A second failure still blocks with the exact reason.
-                messages.Add(new ChatMessage(ChatRole.Assistant, markdown));
-                messages.Add(new ChatMessage(ChatRole.User,
-                    $"The draft was rejected: {draftIssue} Return the complete corrected document only. Replace every " +
-                    $"unresolved marker with concrete content and keep all required sections ({string.Join(", ", RequiredSections)})."));
-                response = await context.Platform.Calendar.GetResponseAsync(client, messages, ResponseOptions(), cancellationToken);
-                markdown = response.Text ?? string.Empty;
-            }
-            SubstantiveOutputValidator.RequireSubstantiveMarkdown(markdown, RequiredSections.ToArray());
+            var markdown = await DocumentOutput.ComposeAsync(assignment, canonicalInput.Planning, sources,
+                context, client, RoleKey, RolePrompt, ResponseOptions(), cancellationToken);
             var itemTypeKey = assignment.Item.TryGetProperty("typeKey", out var typeKeyElement)
                 ? typeKeyElement.GetString() ?? assignment.StageKey
                 : assignment.StageKey;
@@ -486,7 +418,8 @@ public abstract class VideoGameManagerAgentBase : CSweetManagerAgentBase
                 $"specialist-blocked:{assignment.StageExecutionId:N}:{Digest(exception.Message)}", cancellationToken);
             return AgentWorkResult.Success(new WorkExecutionOutcomeV1(
                 assignment.StageExecutionId, assignment.AttemptId, WorkExecutionDispositions.Blocked,
-                "blocked", exception.Message, JsonSerializer.SerializeToElement(new { }), [], [exception.Message]));
+                "blocked", exception.Message, JsonSerializer.SerializeToElement(new { }), [],
+                exception is DocumentDraftException ? [WorkExecutionDiagnostics.DraftCorrectionRequired] : [exception.Message]));
         }
     }
 

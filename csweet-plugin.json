@@ -20,7 +20,7 @@
   },
   "id": "com.csweet.video-game-producer",
   "name": "Gabriel Reyes",
-  "version": "6.33.2",
+  "version": "6.34.0",
   "publisher": {
     "id": "com.csweet",
     "name": "C-Sweet"
@@ -542,6 +542,11 @@
       "purpose": "Revise planning with optimistic concurrency when authoritative proposal evidence changes."
     },
     {
+      "name": "platform.workstream.lifecycle.advance.v1",
+      "scope": "organization",
+      "purpose": "Record verified progress on projects I manage without approving gates, changing scope or authorizing launch."
+    },
+    {
       "name": "platform.workstream.change.propose.v1",
       "scope": "organization",
       "purpose": "Submit an existing project's profile upgrade or verified completion transition through its governed approval policy."
@@ -1016,6 +1021,7 @@
       "com.csweet.workforce.changed.v1",
       "com.csweet.hiring-recommendation.fulfilled.v1",
       "com.csweet.workstream.changed.v2",
+      "com.csweet.workstream.gate.decided.v1",
       "com.csweet.work.item.changed.v1",
       "com.csweet.decision.decided.v1",
       "com.csweet.artifact.revision.decided.v1",

@@ -31,6 +31,8 @@ public sealed class PlanningDirectionRecoveryTests
         Assert.Equal(progress.DirectionsDigest, request.GetProperty("directionsDigest").GetString());
         Assert.Equal(64, request.GetProperty("reviewDirectionsDigest").GetString()!.Length);
         Assert.DoesNotContain("Publish the complete", requests[0].InitialMessage);
+        Assert.Contains("GameTechnicalDeliveryProposalV1", requests[0].InitialMessage);
+        Assert.Contains("[csweet.planning.generator]", requests[0].InitialMessage);
     }
 
     [Fact]

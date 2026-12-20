@@ -136,12 +136,16 @@ public sealed partial class ProgressivePlanningTests
             if (sessions.TryGetValue(r.IdempotencyKey, out var existing)) return Task.FromResult(existing);
             object result; string type;
             if (r.Artifact!.Type == "video-game.production.role-estimate-request.v1") {
+                Assert.Contains("video-game.production.role-estimate-capacity-proposal.v1", r.InitialMessage);
+                Assert.Contains("AvailableSprintCapacity", r.InitialMessage);
                 var request = r.Artifact.Payload.Deserialize<GameRoleEstimateCapacityRequestV1>()!;
                 result = new GameRoleEstimateCapacityProposalV1(request.BoardId, request.RoleKey, request.PlanningRevision, request.PlanningDigest,
                     request.WorkItems.Select(x => new GameWorkItemEstimateV1(x.WorkItemId, 3, "high")).ToArray(), 8, [], [], "estimates");
                 type = "video-game.production.role-estimate-capacity-proposal.v1";
             } else {
                 qaConsults++;
+                Assert.Contains("video-game.production.qa-sprint-readiness-assessment.v1", r.InitialMessage);
+                Assert.Contains("ReadyWorkItemIds", r.InitialMessage);
                 var request = r.Artifact.Payload.Deserialize<GameQaSprintReadinessRequestV1>()!;
                 result = new GameQaSprintReadinessAssessmentV1(Guid.Empty, request.PlanningRevision, request.PlanningDigest, true,
                     request.Candidates.Select(x => x.WorkItemId).ToArray(), [], "readiness"); type = "video-game.production.qa-sprint-readiness-assessment.v1";

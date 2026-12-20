@@ -15,13 +15,27 @@ public sealed class DeliveryRecoveryTests
         Assert.Null(SpecialistAgent.CorrectableDeliveryRetry(board,execution,stage with {StageKey="quality"}));
         Assert.Null(SpecialistAgent.CorrectableDeliveryRetry(board,execution,stage with {LatestOutcome=stage.LatestOutcome with {Summary="The MCP service rejected the request: Forbidden"}}));
     }
-    private static WorkStageExecutionResponse Blocked() => new(Guid.NewGuid(), "specialist-execution", "AgentExecution", 0,
-        "Blocked", "AgentInstallation", Guid.NewGuid(), Guid.NewGuid(), null, 1, "blocked", "Current blocker", "Stale infrastructure error", null, DateTimeOffset.UtcNow)
+    private static WorkStageExecutionResponse Blocked(string reason = "The deliverable is missing required section 'Toolchain Feasibility'.")
     {
-        AssignmentRevision = 7, MaximumAttempts = 3,
-        LatestOutcome = new(Guid.NewGuid(), Guid.NewGuid(), WorkExecutionDispositions.Blocked, "blocked",
-            "The deliverable is missing required section 'Toolchain Feasibility'.", JsonSerializer.SerializeToElement(new {}), [], [])
-    };
+        var id = Guid.NewGuid();
+        return new(id, "specialist-execution", "AgentExecution", 0, "Blocked", "AgentInstallation", Guid.NewGuid(),
+            Guid.NewGuid(), null, 1, "blocked", "Current blocker", "Stale infrastructure error", null, DateTimeOffset.UtcNow)
+        {
+            AssignmentRevision = 7, MaximumAttempts = 3,
+            LatestOutcome = new(id, Guid.NewGuid(), WorkExecutionDispositions.Blocked, "blocked",
+                reason, JsonSerializer.SerializeToElement(new {}), [], [reason])
+        };
+    }
+
+    [Fact]
+    public void Neither_free_text_nor_a_conflicting_diagnostic_requests_a_retry()
+    {
+        var stage = Blocked();
+        foreach (var diagnostics in new string[][] { [], ["decision-required:v1"], ["agent-defect:v1"],
+                     ["draft-correction-required:v1", "decision-required:v1"], ["unknown"] })
+            Assert.Null(SpecialistAgent.CorrectableDeliveryRetry(Guid.NewGuid(), Guid.NewGuid(),
+                stage with { LatestOutcome = stage.LatestOutcome! with { Diagnostics = diagnostics } }));
+    }
 
     [Fact]
     public void RetryUsesAuthoritativeOutcomeAndAssignmentAndStableKeyAcrossAttempts()
@@ -40,7 +54,7 @@ public sealed class DeliveryRecoveryTests
     [InlineData("The durable deliverable is too short to be substantive.")]
     public void SelfValidationFailuresAreRetried(string reason)
     {
-        var stage = Blocked();
+        var stage = Blocked(reason);
         Assert.NotNull(SpecialistAgent.CorrectableDeliveryRetry(Guid.NewGuid(), Guid.NewGuid(), stage with
             { LatestOutcome = stage.LatestOutcome! with { Summary = reason } }));
     }
@@ -51,7 +65,7 @@ public sealed class DeliveryRecoveryTests
     [InlineData("Independent QA failed.")]
     public void RealDeliveryBlockersAreNotBlindlyRetried(string reason)
     {
-        var stage = Blocked();
+        var stage = Blocked(reason);
         Assert.Null(SpecialistAgent.CorrectableDeliveryRetry(Guid.NewGuid(), Guid.NewGuid(), stage with
             { LatestOutcome = stage.LatestOutcome! with { Summary = reason } }));
     }

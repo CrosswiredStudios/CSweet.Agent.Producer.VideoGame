@@ -83,9 +83,7 @@ public sealed partial class SpecialistAgent
             await RequestDemoRepairAsync(board, build, "Resolve the failed validation and repeat the named player interaction.", context, ct);
             return;
         }
-        var evidence = evaluations.Where(e => e.WorkstreamId == project && e.BuildId == build.Id && e.Status == "Completed" &&
-            e.TypeKey == "video-game.playtest.v1" && e.Report.ValueKind == JsonValueKind.Object &&
-            e.Evidence.Any(r => r.ResourceId == build.Id && r.Digest == build.SourceRevision && r.Status == "Passed"))
+        var evidence = evaluations.Where(e => PassedPlaytest(e, build))
             .OrderByDescending(e => e.UpdatedAt).ThenByDescending(e => e.Id).FirstOrDefault();
         evidence ??= await RecordGameplayCheckAsync(build, board.Id, context, ct);
         if (evidence is null)

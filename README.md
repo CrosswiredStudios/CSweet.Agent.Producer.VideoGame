@@ -1,6 +1,10 @@
-# Producer 6.33.2
+# Producer 6.34.0
 
-[Version 6.33.2](releases/6.33.2.md) uses Agent SDK 5.66.0 to retry transient lease renewal failures within the confirmed lease.
+The accountable Producer uses `platform.workstream.lifecycle.advance.v1` to record one verified phase at a time for the game production profile. Review this grant in Installed Agents after updating Headquarters. Gate decisions (`com.csweet.workstream.gate.decided.v1`), evaluation results and ordinary attention reviews trigger a fresh portfolio check. Existing active projects retain their boards, planning history and approvals.
+
+The approved initial vision supports entering pre-production. A current approved planning package and a passing playtest of the same successful build support entering prototype. An approved destination milestone also supports its phase. Later phases through release candidate each require their own approval. Phase updates never decide a gate or authorize a launch.
+
+[Version 6.34.0](releases/6.34.0.md) · Document assignments now use the supplied description, constraints, evidence and acceptance criteria. A concise response can use the requested layout without filling unrelated sections. Invalid drafts are distinguished from missing inputs and approval decisions. The Producer recognizes an optional language-independent request for draft correction, preserves existing retry receipts and respects the original attempt budget.
 
 The Producer can wait on a blocked sprint task without asking for more planning advice. A reply can inform the next review, and a new consultation on the same issue needs a change in the underlying work. [Release notes](releases/6.33.1.md)
 
@@ -222,7 +226,7 @@ Ticket assignment uses exact roles as hard boundaries, required skills and capab
 ## Contract
 
 - Package ID: `com.csweet.video-game-producer`
-- Version: `5.0.0`
+- Version: `6.34.0`
 
 Project proposal drafts include descriptive `profileData` so manager-requested genre, platform and
 accessibility corrections can reach the submitted proposal. Revision recovery rereads the exact
@@ -313,7 +317,7 @@ project/manifest version, runtime identity comes from build metadata, and releas
 the published executable before packing. If a hire reports a different approved version, update
 through Installed Agents and open a fresh hiring review; an old retry retains its reviewed package.
 
-Built with `CSweet.Agent.SDK` 5.12.0 and `CSweet.WorkManagement.Contracts` 5.3.0, plus the bundled video-game extension source.
+Built with `CSweet.Agent.SDK` 5.68.0 and `CSweet.WorkManagement.Contracts` 5.26.0, plus the bundled video-game extension source.
 
 
 ## Extension ownership and isolated builds

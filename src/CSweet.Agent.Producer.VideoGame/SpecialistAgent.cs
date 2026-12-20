@@ -64,7 +64,6 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase, IPerson
     protected override string RoleKey => "game-producer";
     protected override string ArtifactTypeKey => "video-game.production-plan.v1";
     protected override string RolePrompt => CSweet.Agent.SDK.DeliveryInstructions.Overview + "\n" + "You are the shared Video Game Producer for the business portfolio, reporting to the Video Game Director. Manage each authorized project's delivery, boards, sprints, dependencies, staffing evidence and risks independently. Hired AI agents can take assigned work across projects without a calendar allocation. Use the exact CEO-approved pitch and Director-reviewed creative and production documents. Collaborate with the Creative Director as a peer. Propose justified staffing to the Director and supply attributed portfolio evidence for Director-owned CEO updates. Never invent pitch approval or absorb creative, technical or QA authority.";
-    protected override IReadOnlyList<string> RequiredSections => ["Schedule", "Budget", "Dependencies", "Staffing", "Risks", "Status Reporting"];
 
     public override async Task<AgentCoordinationTurnResult> HandleCoordinationTurnAsync(
         AgentCoordinationTurnRequest request,
@@ -325,6 +324,14 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase, IPerson
             foreach (var entry in portfolio.Workstreams)
             {
                 var workstream = entry.Workstream;
+                if (review.Reason is AgentAttentionReasons.Startup or AgentAttentionReasons.Recovered or
+                    AgentAttentionReasons.Periodic or WorkstreamEventNames.ChangedV2
+                    or WorkstreamEventNames.SprintChangedV1 or "configuration.changed" or "com.csweet.project-approval.decided.v1")
+                {
+                    var progress = await ReconcileLifecycleAsync(entry, context, planningToken);
+                    workstream = progress.Project;
+                    if (progress.Risk != null) risks.Add(progress.Risk);
+                }
                 if (workstream.AccountableManagerOrganizationUserId.ToString() == context.Identity?.EmployeeId && !RecoveryProjects(context).Contains(workstream.Id))
                     await ReconcileDeliveryCorrectionAsync(workstream.Id, context, planningToken);
                 var recoveryBoard = boards.SingleOrDefault(x => x.WorkstreamId == workstream.Id && !x.IsArchived);
@@ -547,6 +554,17 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase, IPerson
         AgentRuntimeContext context,
         CancellationToken cancellationToken)
     {
+        if (message.EventType is WorkstreamEventNames.GateDecidedV1 or WorkstreamEventNames.EvaluationCompletedV1
+            or WorkstreamEventNames.ArtifactPackageDecidedV1)
+        {
+            if (message.Data.Deserialize<GenericResourceEvent>(JsonSerializerOptions.Web)?.Context?.WorkstreamId is Guid id)
+            {
+                var portfolio = await context.Platform.ReadPortfolioAsync(new([id]), cancellationToken);
+                if (portfolio.Workstreams.SingleOrDefault(p => p.Workstream.Id == id) is { } entry)
+                    await ReconcileLifecycleAsync(entry, context, cancellationToken);
+            }
+            if (message.EventType == WorkstreamEventNames.GateDecidedV1) return;
+        }
         if (message.EventType == WorkstreamEventNames.SprintChangedV1 &&
             message.Data.Deserialize<GenericResourceEvent>(JsonSerializerOptions.Web) is { AggregateType: "Sprint", Context.WorkstreamId: Guid projectId,
                 Context.BoardId: Guid boardId } sprintChange)
@@ -1804,7 +1822,8 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase, IPerson
                     exactReview.ReviewedDirectionsDigest == reviewDigest && exactReview.ScopeKey == retainedProgress!.ScopeKey))
                 return retained;
         }
-        var message = $"Planning cycle {cycle.PlanningFingerprint}. {objective} Return final artifact type {expectedArtifactType}. " +
+        var message = $"Planning cycle {cycle.PlanningFingerprint}. {objective}" +
+            PlanningResponseRequirements(expectedArtifactType, progressivePlanning) + " " +
             "The exact supplied source package is accepted for planning; historical pending-approval text does not reopen its approval. Delegated design work and future evidence are work, not new approval requirements.";
         if (!string.IsNullOrWhiteSpace(additionalContext)) message += "\n" + additionalContext;
         if (managerDirections.Count > 0)
@@ -1898,7 +1917,7 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase, IPerson
             throw new InvalidOperationException($"{subject} target has no authoritative organization-user identity.");
         return await context.Platform.Communication.StartBoardCoordinationAsync(
             new StartBoardCoordinationRequest(targetUserId, boardId, subject, objective, successCriteria,
-                objective, idempotencyKey,
+                objective + BoardResponseRequirements(artifactType), idempotencyKey,
                 new AgentCoordinationArtifactSubmission(artifactType, "1.0", artifactKey, 1, true,
                     JsonSerializer.SerializeToElement(payload))), cancellationToken);
     }
