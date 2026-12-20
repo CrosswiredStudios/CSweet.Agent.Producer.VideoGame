@@ -20,7 +20,7 @@
   },
   "id": "com.csweet.video-game-producer",
   "name": "Gabriel Reyes",
-  "version": "6.34.0",
+  "version": "6.35.0",
   "publisher": {
     "id": "com.csweet",
     "name": "C-Sweet"
@@ -542,6 +542,21 @@
       "purpose": "Revise planning with optimistic concurrency when authoritative proposal evidence changes."
     },
     {
+      "name": "platform.workstream.gate.read.v1",
+      "scope": "organization",
+      "purpose": "Review current evidence and completed work for the projects I manage."
+    },
+    {
+      "name": "platform.workstream.gate.submit.v1",
+      "scope": "organization",
+      "purpose": "Record missing work or submit exact evidence for an applicable milestone."
+    },
+    {
+      "name": "platform.workstream.gate.decide.v1",
+      "scope": "organization",
+      "purpose": "Decide only explicitly delegated routine milestones for projects I manage."
+    },
+    {
       "name": "platform.workstream.lifecycle.advance.v1",
       "scope": "organization",
       "purpose": "Record verified progress on projects I manage without approving gates, changing scope or authorizing launch."
@@ -549,7 +564,7 @@
     {
       "name": "platform.workstream.change.propose.v1",
       "scope": "organization",
-      "purpose": "Submit an existing project's profile upgrade or verified completion transition through its governed approval policy."
+      "purpose": "Propose owner-reviewed gate selection, an existing project's profile upgrade or verified completion transition through its governed approval policy."
     },
     {
       "name": "work.item.delivery.finalize",
@@ -1031,6 +1046,8 @@
       "com.csweet.work-delivery.changed.v1",
       "com.csweet.evaluation-session.completed.v1",
       "com.csweet.build.published.v1",
+      "com.csweet.validation.completed.v1",
+      "com.csweet.release-readiness.changed.v1",
       "com.csweet.workstream.project-setup.v1",
       "com.csweet.repository.provisioning.changed.v1",
       "com.csweet.project-health.review-due.v1",

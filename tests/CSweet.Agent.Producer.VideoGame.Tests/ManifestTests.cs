@@ -62,6 +62,9 @@ public sealed class ManifestTests
         Assert.Contains("agent.onboarding.complete.v1", required);
         Assert.Contains("platform.workstream.plan.propose.v2", required);
         Assert.Contains(WorkstreamCapabilityNames.AdvanceLifecycleV1, required);
+        Assert.Contains(WorkstreamCapabilityNames.GateReadV1, required);
+        Assert.Contains(WorkstreamCapabilityNames.GateSubmitV1, required);
+        Assert.Contains(WorkstreamCapabilityNames.GateDecideV1, required);
         Assert.Contains(WorkstreamEventNames.GateDecidedV1,
             json.RootElement.GetProperty("events").GetProperty("subscribes").EnumerateArray().Select(x => x.GetString()));
         Assert.Contains(manifest.Requires, x => x.Name == PlatformCapabilities.ResourceChangePropose

@@ -332,6 +332,14 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase, IPerson
                     workstream = progress.Project;
                     if (progress.Risk != null) risks.Add(progress.Risk);
                 }
+                if (review.Reason is AgentAttentionReasons.Startup or AgentAttentionReasons.Recovered or AgentAttentionReasons.Periodic
+                    or WorkstreamEventNames.ChangedV2 or WorkstreamEventNames.WorkItemChangedV1 or WorkstreamEventNames.SprintChangedV1
+                    or WorkstreamEventNames.ExecutionChangedV1 or WorkDeliveryCapabilities.Changed or "sprint.completed"
+                    or "configuration.changed" or "com.csweet.project-approval.decided.v1")
+                {
+                    var risk = await ReviewGatesAsync(entry with { Workstream = workstream }, context, planningToken);
+                    if (risk != null) risks.Add(risk);
+                }
                 if (workstream.AccountableManagerOrganizationUserId.ToString() == context.Identity?.EmployeeId && !RecoveryProjects(context).Contains(workstream.Id))
                     await ReconcileDeliveryCorrectionAsync(workstream.Id, context, planningToken);
                 var recoveryBoard = boards.SingleOrDefault(x => x.WorkstreamId == workstream.Id && !x.IsArchived);
@@ -555,13 +563,18 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase, IPerson
         CancellationToken cancellationToken)
     {
         if (message.EventType is WorkstreamEventNames.GateDecidedV1 or WorkstreamEventNames.EvaluationCompletedV1
-            or WorkstreamEventNames.ArtifactPackageDecidedV1)
+            or WorkstreamEventNames.ArtifactPackageDecidedV1 or WorkstreamEventNames.ArtifactRevisionDecidedV1
+            or WorkstreamEventNames.BuildPublishedV1 or WorkstreamEventNames.ValidationCompletedV1
+            or WorkstreamEventNames.ReleaseReadinessChangedV1)
         {
             if (message.Data.Deserialize<GenericResourceEvent>(JsonSerializerOptions.Web)?.Context?.WorkstreamId is Guid id)
             {
                 var portfolio = await context.Platform.ReadPortfolioAsync(new([id]), cancellationToken);
                 if (portfolio.Workstreams.SingleOrDefault(p => p.Workstream.Id == id) is { } entry)
-                    await ReconcileLifecycleAsync(entry, context, cancellationToken);
+                {
+                    var progress = await ReconcileLifecycleAsync(entry, context, cancellationToken);
+                    await ReviewGatesAsync(entry with { Workstream = progress.Project }, context, cancellationToken);
+                }
             }
             if (message.EventType == WorkstreamEventNames.GateDecidedV1) return;
         }

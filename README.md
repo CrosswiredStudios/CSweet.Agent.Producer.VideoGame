@@ -1,8 +1,17 @@
-# Producer 6.34.0
+# Producer 6.35.0
 
 The accountable Producer uses `platform.workstream.lifecycle.advance.v1` to record one verified phase at a time for the game production profile. Review this grant in Installed Agents after updating Headquarters. Gate decisions (`com.csweet.workstream.gate.decided.v1`), evaluation results and ordinary attention reviews trigger a fresh portfolio check. Existing active projects retain their boards, planning history and approvals.
 
 The approved initial vision supports entering pre-production. A current approved planning package and a passing playtest of the same successful build support entering prototype. An approved destination milestone also supports its phase. Later phases through release candidate each require their own approval. Phase updates never decide a gate or authorize a launch.
+
+[Version 6.35.0](releases/6.35.0.md) · The Producer chooses the applicable gates for each approved brief. Completed work, sprint reviews and new evidence prompt a fresh assessment. Gate read, submit and decision permissions support evidence-backed manager reviews. Owner decisions stay protected. Existing projects can adopt scoped reviews through an owner-approved change.
+
+Requires Headquarters gate review support and Work Management Contracts 5.27.0.
+Review `platform.workstream.gate.read.v1`, `platform.workstream.gate.submit.v1` and
+`platform.workstream.gate.decide.v1` during installation. The manager rechecks
+the current project after work and sprint changes, validation completion and
+release readiness updates. Gate decisions require separate delegation in the
+approved project. Retained projects use an owner-approved scope proposal.
 
 [Version 6.34.0](releases/6.34.0.md) · Document assignments now use the supplied description, constraints, evidence and acceptance criteria. A concise response can use the requested layout without filling unrelated sections. Invalid drafts are distinguished from missing inputs and approval decisions. The Producer recognizes an optional language-independent request for draft correction, preserves existing retry receipts and respects the original attempt budget.
 
@@ -226,7 +235,7 @@ Ticket assignment uses exact roles as hard boundaries, required skills and capab
 ## Contract
 
 - Package ID: `com.csweet.video-game-producer`
-- Version: `6.34.0`
+- Version: `6.35.0`
 
 Project proposal drafts include descriptive `profileData` so manager-requested genre, platform and
 accessibility corrections can reach the submitted proposal. Revision recovery rereads the exact
@@ -317,7 +326,7 @@ project/manifest version, runtime identity comes from build metadata, and releas
 the published executable before packing. If a hire reports a different approved version, update
 through Installed Agents and open a fresh hiring review; an old retry retains its reviewed package.
 
-Built with `CSweet.Agent.SDK` 5.68.0 and `CSweet.WorkManagement.Contracts` 5.26.0, plus the bundled video-game extension source.
+Built with `CSweet.Agent.SDK` 5.68.0 and `CSweet.WorkManagement.Contracts` 5.27.0, plus the bundled video-game extension source.
 
 
 ## Extension ownership and isolated builds

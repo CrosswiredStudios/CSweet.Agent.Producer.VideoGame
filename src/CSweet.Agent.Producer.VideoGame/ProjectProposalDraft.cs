@@ -13,7 +13,7 @@ public sealed partial class SpecialistAgent
     private sealed record ProjectDraftResult(WorkstreamPlanProposalV2Request? Plan, string? Error);
     private sealed record ProjectDraft(string? Outcome, string? Rationale,
         IReadOnlyList<string>? SuccessCriteria, IReadOnlyList<MilestoneDraft?>? InitialMilestones,
-        JsonElement? ProfileData);
+        JsonElement? ProfileData, GateScope? GateScope = null);
     // The model only names milestones. Stages, dates, evidence and reviewers stay with the template.
     private sealed record MilestoneDraft(string? Key, string? Name);
 
@@ -21,7 +21,7 @@ public sealed partial class SpecialistAgent
     // active profile staffing role in it, so the model never edits it and cached drafts are healed on read.
     private static WorkstreamPlanProposalV2Request WithTemplateAuthority(
         WorkstreamPlanProposalV2Request plan, WorkstreamPlanProposalV2Request template) =>
-        plan with { AuthorityEnvelope = template.AuthorityEnvelope };
+        plan with { AuthorityEnvelope = ScopedAuthority(template, plan.InitialMilestones) };
 
     // Only a nonempty, in-range name for a known key is taken from the model.
     private static IReadOnlyList<WorkstreamMilestoneProposal> MergeMilestoneNames(
@@ -55,13 +55,14 @@ public sealed partial class SpecialistAgent
                 Settings.GetGuid("llmProviderId") ?? throw new InvalidOperationException("Configure the Producer model."),
                 Settings.GetString("llmModel"), new AgentLlmInvocationContext(null, null, invocation)));
             List<ChatMessage> messages = [
-                new(ChatRole.System, AgentInteractionInstructions.Compose("""
+                new(ChatRole.System, AgentInteractionInstructions.Compose($$"""
                     Prepare the project proposal as delivery lead using the accepted evidence and manager feedback.
-                    Return a JSON object with only outcome, rationale, successCriteria, initialMilestones and profileData
-                    at its root.
+                    Return a JSON object with outcome, rationale, successCriteria, gateScope and profileData.
+                    Select the applicable gates from the accepted deliverable and genuine project risks.
+                    Include the reasons and scope-specific acceptance criteria in rationale and successCriteria.
+                    {{GateScopeInstructions}}
                     outcome and rationale must be nonempty strings; successCriteria must
-                    be a nonempty array of nonempty strings. initialMilestones must contain one object per template milestone
-                    with only its exact key and a name of at most 240 characters that describes delivery clearly.
+                    be a nonempty array of nonempty strings. Code assigns milestone names and keys.
                     Stages, dates, evidence types and reviewers are kept from the template in code; do not return them. Do not expand accepted scope or invent authority,
                     identity, budget or dates. Missing budgets are allowed under the current Unlimited spending policy.
                     profileData is the complete descriptive metadata object for the existing profile. Correct its genre,
@@ -98,13 +99,13 @@ public sealed partial class SpecialistAgent
                     var plan = draft is null ? null : template with {
                         Outcome = draft.Outcome!, Rationale = draft.Rationale!,
                         SuccessCriteria = draft.SuccessCriteria!,
-                        InitialMilestones = MergeMilestoneNames(template, draft.InitialMilestones),
+                        InitialMilestones = SelectMilestones(template, draft),
                         ProfileData = draft.ProfileData ?? template.ProfileData };
-                    if (plan is not null && ValidProjectDraft(plan, template)) return new ProjectDraftResult(plan, null);
+                    if (plan is not null && ValidProjectDraft(plan, template)) return new ProjectDraftResult(WithTemplateAuthority(plan, template), null);
                 }
                 catch (JsonException) { /* A single corrective model request follows; no mutation has run. */ }
                 messages.Add(new(ChatRole.Assistant, response.Text));
-                messages.Add(new(ChatRole.User, "The proposal failed validation. Return only outcome, rationale, successCriteria, initialMilestones and profileData at the root, with valid types and nonempty text. initialMilestones needs only each template milestone's key and name. profileData must contain exactly the template's properties with matching types, including array item types; do not add deploymentTargets, pickupInterpretation or other fields. Do not return authorizedStaffingRoleKeys. Do not wrap the result in another object."));
+                messages.Add(new(ChatRole.User, "The proposal failed validation. Return only outcome, rationale, successCriteria, gateScope and profileData at the root, with valid types and nonempty text. " + GateScopeInstructions + " profileData must contain exactly the template's properties with matching types, including array item types; do not add deploymentTargets, pickupInterpretation or other fields. Do not return authorizedStaffingRoleKeys. Do not wrap the result in another object."));
             }
             return new ProjectDraftResult(null,
                 "The Producer could not prepare a valid project proposal after one correction attempt. No project proposal was submitted. Review the Producer model output/configuration and retry this collaboration after correction.");
@@ -121,7 +122,7 @@ public sealed partial class SpecialistAgent
             left is not null && right is not null && left.SequenceEqual(right, StringComparer.Ordinal);
         if (plan.ExistingProjectId != template.ExistingProjectId || plan.ExpectedProjectRevision != template.ExpectedProjectRevision || !Text(plan.Outcome, 4000) || !Text(plan.Rationale, 4000) ||
             plan.SuccessCriteria is not { Count: > 0 and <= 100 } || plan.SuccessCriteria.Any(x => !Text(x, 4000)) ||
-            plan.InitialMilestones is null || plan.InitialMilestones.Count != template.InitialMilestones.Count ||
+            plan.InitialMilestones is null || !ValidSelection(template, plan.InitialMilestones) ||
             plan.ProfileData.ValueKind != JsonValueKind.Object || plan.ProfileData.GetRawText().Length > 128000 ||
             !MatchesMetadataShape(plan.ProfileData, template.ProfileData) ||
             plan.AuthorityEnvelope.AuthorizedStaffingRoleKeys.Distinct(StringComparer.Ordinal).Count() != plan.AuthorityEnvelope.AuthorizedStaffingRoleKeys.Count ||

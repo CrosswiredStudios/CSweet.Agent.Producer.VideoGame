@@ -35,11 +35,14 @@ public sealed partial class SpecialistAgent
         try
         {
             // At most one pass over the profile. Each accepted receipt is the revision for the next command.
-            var start = Array.IndexOf(ProductionPhases, project.LifecycleStage);
-            for (var i = start; i >= 0 && i + 1 < ProductionPhases.Length; i++)
+            var phases = entry.Gates.Any(g => g.SupportsReview)
+                ? ProductionPhases.Where(p => ForPhase(p) is { Status: not Gate.NotApplicable }).ToArray()
+                : ProductionPhases;
+            var start = Array.IndexOf(phases, project.LifecycleStage);
+            for (var i = start; i >= 0 && i + 1 < phases.Length; i++)
             {
-                var from = ForPhase(ProductionPhases[i]);
-                var to = ForPhase(ProductionPhases[i + 1]);
+                var from = ForPhase(phases[i]);
+                var to = ForPhase(phases[i + 1]);
                 if (from is null || to is null || to.Status is not (Gate.Approved or Gate.Pending) ||
                     from.Status is not (Gate.Pending or Gate.Approved) && !(from.Status == Gate.Submitted && from.HasInitialSubmission))
                     break;

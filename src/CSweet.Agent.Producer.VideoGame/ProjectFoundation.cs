@@ -36,6 +36,7 @@ public sealed partial class SpecialistAgent
             await CrosswiredStudios.VideoGame.PitchCollaboration.PitchProtocol.CachedAsync($"producer-project-revision:{id:N}", context, async () =>
             {
                 var template = review.GetProperty("binding").GetProperty("payload").Deserialize<WorkstreamPlanProposalV2Request>(ProjectFoundationJson)!;
+                template = await RevisionTemplateAsync(id, template, context, token);
                 if (!HasApprovedPitchReference(template)) return new ProjectRecovery("UnsupportedUnapprovedProject");
                 var source = new List<string>();
                 foreach (var evidence in template.InitialEvidence.Where(x => x.Kind == "artifact"))
@@ -50,6 +51,7 @@ public sealed partial class SpecialistAgent
                 if (prepared.Plan is null) throw new InvalidOperationException(prepared.Error);
                 var proposal = await context.Platform.ProposeWorkstreamAsync(prepared.Plan, token);
                 if (proposal.ApprovalId is not { } revisedId) throw new InvalidOperationException("Revised proposal has no approval ID.");
+                await RememberOfferAsync(revisedId, template, context, token);
                 await RememberSubmittedProjectAsync(revisedId, context, token);
                 return new ProjectRecovery("Revised");
             }, token);
@@ -89,6 +91,7 @@ public sealed partial class SpecialistAgent
             template = reviews[0].GetProperty("binding").GetProperty("payload").Deserialize<WorkstreamPlanProposalV2Request>(ProjectFoundationJson)!;
             if (template.AccountableManagerOrganizationUserId != request.Self.OrganizationUserId)
                 return AgentCoordinationTurnResult.Blocked("The revision must retain this Producer as delivery lead.");
+            template = await RevisionTemplateAsync(previousId, template, context, token);
             // The attention recovery path and the collaboration must submit the same revision command.
             cacheKey = $"producer-project-revision-plan:{previousId:N}";
             commandKey = $"producer-project-revised:{previousId:N}";
@@ -137,7 +140,7 @@ public sealed partial class SpecialistAgent
                 context, () => Task.FromResult(plan), token);
             // Commands frozen by earlier releases may carry model-narrowed staffing authority, which the
             // platform rejects. The template ceiling is authoritative and is restored before dispatch.
-            plan = plan with { AuthorityEnvelope = template.AuthorityEnvelope };
+            plan = WithTemplateAuthority(plan, template);
             try
             {
                 result = await context.Platform.ProposeWorkstreamAsync(plan, token);
@@ -153,6 +156,7 @@ public sealed partial class SpecialistAgent
             }
         }
         if (result?.ApprovalId is not { } proposalId) return AgentCoordinationTurnResult.Blocked("Project proposal did not return an approval ID.");
+        await RememberOfferAsync(proposalId, template, context, token);
         await RememberSubmittedProjectAsync(proposalId, context, token);
         return AgentCoordinationTurnResult.Continue("Submitted the project proposal for manager review.",
             new AgentCoordinationArtifactSubmission("video-game.project-foundation.proposal.v1", "1.0", original!.Key, 1, true,
