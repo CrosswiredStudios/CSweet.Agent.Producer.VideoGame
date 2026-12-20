@@ -1,4 +1,6 @@
-# Producer 6.33.1
+# Producer 6.33.2
+
+[Version 6.33.2](releases/6.33.2.md) uses Agent SDK 5.66.0 to retry transient lease renewal failures within the confirmed lease.
 
 The Producer can wait on a blocked sprint task without asking for more planning advice. A reply can inform the next review, and a new consultation on the same issue needs a change in the underlying work. [Release notes](releases/6.33.1.md)
 
