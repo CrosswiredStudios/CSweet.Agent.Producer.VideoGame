@@ -1,13 +1,16 @@
 using System.Text.Json;
 using CSweet.Agent.SDK;
+using CSweet.Agent.Testing;
 using CSweet.WorkManagement.Contracts;
 
 namespace CSweet.Agent.Producer.VideoGame.Tests;
 
 public sealed class DeliveryCorrectionContinuationTests
 {
-    [Fact]
-    public async Task Manager_wake_uses_configured_source_planner_and_saves_selection_before_execution_or_reporting()
+    [Theory, Trait("Category", "AgentHarness")]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Manager_wake_uses_configured_source_planner_and_saves_selection_before_execution_or_reporting(bool equivalent)
     {
         var manager = Guid.NewGuid();
         var project = Guid.NewGuid();
@@ -41,8 +44,15 @@ public sealed class DeliveryCorrectionContinuationTests
             DateTimeOffset.UtcNow, DateTimeOffset.UtcNow) {
             Corrections = [correction], Findings = [new(findingId, execution, correction.CandidateDigest, summary, "Open", [], null)]
         };
+        if (equivalent)
+        {
+            var duplicate = plan.Findings[0] with { Id = Guid.NewGuid(), Summary = "Tough brick colour appears on the explosive sample." };
+            correction = correction with { FindingIds = [findingId, duplicate.Id] };
+            plan = plan with { Corrections = [correction], Findings = [plan.Findings[0], duplicate] };
+        }
         var modelCalls = 0;
         var effects = new List<string>();
+        var creationKeys = new HashSet<string>();
         var states=new Dictionary<string,AgentOperatingStateResponse>();
         var runtime = new AgentTestRuntime()
             .RegisterCapability<AgentOperatingStateReadRequest,AgentOperatingStateReadResponse>(PlatformCapabilities.AgentOperatingStateRead,(r,_)=>Task.FromResult(new AgentOperatingStateReadResponse(states.GetValueOrDefault(r.StateKey))))
@@ -61,9 +71,14 @@ public sealed class DeliveryCorrectionContinuationTests
                 Assert.Equal("test-manager-model", request.GetProperty("model").GetString());
                 Assert.Equal("delivery-correction-source", request.GetProperty("telemetry").GetProperty("invocationKind").GetString());
                 Assert.Equal(0, request.GetProperty("tools").GetArrayLength());
+                if (equivalent && modelCalls == 2)
+                {
+                    Assert.Contains("equivalentGroups", request.GetRawText());
+                    return Task.FromResult(JsonSerializer.SerializeToElement(new { role = "assistant", text = """{"equivalentGroups":[[0,1]]}""" }));
+                }
                 return Task.FromResult(JsonSerializer.SerializeToElement(new { role = "assistant", text = JsonSerializer.Serialize(new {
                     disposition = "repair", rationale = "The finding concerns scene mapping, excluded from dependency scope.",
-                    repairs = new[] { new { sourceIndex=1, findingIndexes=new[]{0}, rationale="Scene implementation owns this finding" } }
+                    repairs = new[] { new { sourceIndex=1, findingIndexes=equivalent ? new[]{0,1} : new[]{0}, rationale="Scene implementation owns this finding" } }
                 }) }));
             })
             .RegisterCapability<CoordinateWorkDeliveryCorrectionRequest, WorkDeliveryPlanResponse>(WorkDeliveryCapabilities.Correct, (request, _) => {
@@ -73,26 +88,30 @@ public sealed class DeliveryCorrectionContinuationTests
                 return Task.FromResult(plan);
             })
             .RegisterCapability<CreateWorkItemRequest, WorkItem>(WorkItemCapabilities.Create, (request, _) => {
-                Assert.Equal("source-selected", Assert.Single(effects));
+                Assert.Equal("source-selected", effects.First());
                 Assert.Equal(source.ParentItemId, request.ParentItemId);
-                effects.Add("engineering-create");
+                Assert.Equal(planning.AcceptanceCriteria.Count + 1, request.Planning!.AcceptanceCriteria.Count);
+                Assert.Equal(equivalent ? 2 : 1, plan.Corrections.Single().FindingIds.Count);
+                if (creationKeys.Add(request.IdempotencyKey!)) effects.Add("engineering-create");
                 throw new IOException("Stop at the execution boundary; no incident reporting was needed.");
             });
-        var context = runtime.CreateContext(identity: new(manager.ToString(), "Producer", null, null, null, [], null, null, null) {
+        var identity = new AgentIdentity(manager.ToString(), "Producer", null, "game-producer", null, [], null, null, null) {
             AssignedProject = new(project, "Prism Break", null, board, "Producer", 1, DateTimeOffset.UtcNow)
-        });
-        var agent = new SpecialistAgent();
-        var configured = await agent.ExecuteCapabilityAsync(new(Guid.NewGuid(), AgentConfigurationCapabilities.Update,
-            JsonSerializer.SerializeToElement(new UpdateAgentConfigurationRequest(new Dictionary<string, JsonElement> {
-                ["llmProviderId"] = JsonSerializer.SerializeToElement(provider),
-                ["llmModel"] = JsonSerializer.SerializeToElement("test-manager-model")
-            }))), context, default);
-        Assert.True(configured.Succeeded, configured.Error);
-
-        await Assert.ThrowsAsync<IOException>(() => agent.HandleAttentionReviewAsync(
-            new(Guid.NewGuid(), DateTimeOffset.UtcNow, DateTimeOffset.UtcNow.AddMinutes(5), "delivery.changed"), context, default));
-
-        Assert.Equal(1, modelCalls);
+        };
+        var wake = new AgentAttentionReviewDueEvent(Guid.NewGuid(), DateTimeOffset.UtcNow, DateTimeOffset.UtcNow.AddMinutes(5), "delivery.changed");
+        for (var delivery = 0; delivery < 2; delivery++)
+        {
+            var host = new AgentTestHost(new SpecialistAgent(), runtime, identity);
+            var configured = await host.ExecuteCapabilityAsync(AgentConfigurationCapabilities.Update,
+                new UpdateAgentConfigurationRequest(new Dictionary<string, JsonElement> {
+                    ["llmProviderId"] = JsonSerializer.SerializeToElement(provider),
+                    ["llmModel"] = JsonSerializer.SerializeToElement("test-manager-model")
+                }));
+            Assert.True(configured.Succeeded, configured.Error);
+            await Assert.ThrowsAsync<IOException>(() => host.DeliverEventAsync(AgentAttentionEvents.ReviewDue, wake, wake.ReviewId));
+        }
+        Assert.Single(creationKeys);
+        Assert.Equal(equivalent ? 2 : 1, modelCalls);
         Assert.Equal(new[] { "source-selected", "engineering-create" }, effects);
     }
 }
