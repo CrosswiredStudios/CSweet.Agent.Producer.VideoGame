@@ -451,6 +451,23 @@ public sealed partial class ProgressivePlanningTests
         Assert.True(coverage[0].Verified);
         Assert.False(coverage[1].Verified);
         Assert.False(SpecialistAgent.OutcomeCoverage(f.Evidence.ScopeCoverage, f.Items, f.Plans, plan.UpdatedAt.AddSeconds(-1))[0].Verified);
+
+        // Acceptance won the race. The in-flight speculative request can still return a deferral.
+        var prior = f.Refinement!;
+        var note = new WorkPlanningDeferral("final.story-1", draft.Progress.DraftBasis!, "Wait for the collision response.", "After verification.");
+        f.Refinement = prior with { Status = "Completed", Turns = [.. prior.Turns,
+            new(Guid.NewGuid(), 1, prior.Target.OrganizationUserId, "Completed", note.Rationale, DateTimeOffset.UtcNow,
+                new(WorkPlanningDeferral.ArtifactType, "1.0", f.Cycle.PlanningFingerprint, 1, true,
+                    JsonSerializer.SerializeToElement(note, JsonSerializerOptions.Web), "advice"))] };
+        var deferred = await f.Review(admitted.Progress);
+        Assert.Null(deferred.Progress.PendingStoryKey);
+        Assert.Equal(first.Session.Id, deferred.Progress.RefinementSessionId);
+        Assert.Equal(note.Rationale, deferred.Progress.TechnicalAdvice![note.Key].Rationale);
+        var ready = await f.Review(deferred.Progress);
+        Assert.Equal(note.Key, ready.Progress.PendingStoryKey);
+        Assert.NotEqual(note.Revision, ready.Progress.AcceptedBases[note.Key]);
+        Assert.False(f.Starts.Last().Artifact!.Payload.GetProperty("boardIncrement").GetProperty("provisional").GetBoolean());
+        Assert.Equal(3, f.Starts.Count);
     }
 
     [Theory]

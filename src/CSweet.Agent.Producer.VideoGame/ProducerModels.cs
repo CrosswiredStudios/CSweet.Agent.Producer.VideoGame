@@ -115,6 +115,10 @@ public sealed record ProgressivePlanningProgress(string ScopeKey, string Outline
     public Guid? LastPublishedSessionId { get; init; }
     public string? ReviewPolicy { get; init; }
     public string? AdmissionReviewBasis { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public PlanningReviewSummary? PreviousReview { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyDictionary<string, TechnicalPlanningAdvice>? TechnicalAdvice { get; init; }
     // Compact summaries for open Stories only. The original sessions retain the complete feedback.
     public IReadOnlyList<StoryReturn> StoryReturns { get; init; } = [];
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
@@ -136,6 +140,8 @@ public sealed record ProgressivePlanningProgress(string ScopeKey, string Outline
 
 public sealed record StoryReturn(string Story, string Direction, Guid SessionId, string Objection, string Tickets, string FindingDigest);
 public sealed record ProvisionalStory(Guid SessionId, string Basis, string Direction, string ParentRevision);
+public sealed record PlanningReviewSummary(string? Story, bool DraftAhead, int AdditionalDrafts, string Rationale, string RevisitWhen);
+public sealed record TechnicalPlanningAdvice(string DraftBasis, string Rationale, string RevisitWhen);
 public sealed record KickoffSelection(string FirstEligible, string Selected, string Direction);
 
 public static class ProducerPhaseResolver

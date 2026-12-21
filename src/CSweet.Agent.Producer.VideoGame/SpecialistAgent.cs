@@ -1280,7 +1280,7 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase, IPerson
             if (questions.Count > 0) return PersonalTodoResult.Blocked(DescribePlanningBlocker(questions, currentPlanningDecisions,
                 workstreamId, handoff.RevisionDigest, roster.LeadDisplayName));
             return PersonalTodoResult.WaitingUntil(DateTimeOffset.UtcNow.Add(CoordinationReviewDelay),
-                "The detailed increment is published and queued for estimates/readiness. Later Stories remain visible approved scope and will be refined after this increment completes.");
+                "The detailed increment is published and queued for estimates and readiness. Later Stories remain visible for review as delivery progresses.");
         }
         return questions.Count == 0
             ? PersonalTodoResult.Completed($"Published {published} canonical Backlog items from the accepted brief and technical planning evidence.")

@@ -18,6 +18,12 @@ public sealed partial class ProgressivePlanningTests
     {
         var f = new Fixture(adaptive: true);
         var runtime = f.Runtime;
+        runtime.RegisterCapability<ReadWorkFlowMetricsRequest, WorkFlowMetricsReport>(WorkFlowMetricCapabilities.Read, (request, _) =>
+        {
+            Assert.True(request.IncludePlanning);
+            throw new PlatformCapabilityException(WorkFlowMetricCapabilities.Read, PlatformCapabilityErrorCode.Denied,
+                "This installation has no grant for optional flow observations.");
+        });
         _ = new IssueRegistry(runtime);
         var state = new OperatingStateFixture(runtime);
         var owner = Guid.NewGuid();

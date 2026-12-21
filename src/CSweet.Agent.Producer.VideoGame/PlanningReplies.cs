@@ -156,6 +156,8 @@ public sealed partial class SpecialistAgent
             return AgentCoordinationTurnResult.Blocked($"Specialist planning requires resolution: {reply.Content}");
         var cycle = request.Transcript.Last(x => x.SpeakerOrganizationUserId == request.Self.OrganizationUserId &&
             IsPlanningRequest(x.Artifact?.Type)).Artifact!;
+        if (request.WorkContext is not null && ReadDeferral(cycle, reply?.Artifact) is not null)
+            return AgentCoordinationTurnResult.Completed("Technical planning advice received. The Story remains unpublished.");
         if (request.WorkContext is null || reply?.Artifact is not { IsFinalPage: true } proposal ||
             proposal.Key != cycle.Key || !ReplyTypes(cycle.Type).Contains(proposal.Type))
             return AgentCoordinationTurnResult.Blocked("Planning needs a complete specialist proposal bound to the requested cycle and project context.");

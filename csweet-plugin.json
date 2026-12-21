@@ -20,7 +20,7 @@
   },
   "id": "com.csweet.video-game-producer",
   "name": "Gabriel Reyes",
-  "version": "6.35.1",
+  "version": "6.36.0",
   "publisher": {
     "id": "com.csweet",
     "name": "C-Sweet"
@@ -665,7 +665,7 @@
     {
       "name": "work.flow-metrics.read.v1",
       "scope": "team",
-      "purpose": "Read trusted delivery flow, forecast, and capacity signals."
+      "purpose": "Compare delivery capacity, draft reuse, timing, rework and inference usage when deciding what to prepare."
     },
     {
       "name": "platform.management.status-report.v1",
