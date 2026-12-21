@@ -111,18 +111,38 @@ public sealed partial class SpecialistAgent
     internal sealed record ReviewReceipt(string Digest, string? Story, ReviewChoice Decision,
         IReadOnlyList<ReviewFact> Evidence, IReadOnlyList<string> Roles, DateTimeOffset ReviewedAt, string Basis)
     {
+        public WorkPlanningEvidence? Planning { get; init; }
         public IReadOnlyList<string> TechnicalConstraints { get; init; } = [];
         public IReadOnlyList<OutcomeVerification> Outcomes { get; init; } = [];
     }
     internal sealed record OutcomeVerification(string Source, bool Planned, bool Verified, IReadOnlyList<Guid> AcceptancePlans);
     internal sealed record ReviewEffects(string? Story, bool DraftAhead, bool KeepDraft, string Guidance, string Basis)
     {
+        public string? RevisitWhen { get; init; }
         public StoryReviewDraft? RevisionSource { get; init; }
         public IReadOnlyDictionary<string,string>? RetiredTickets { get; init; }
         public IReadOnlyDictionary<string,string>? TicketCorrections { get; init; }
         public PersonalTodoDependency? Dependency { get; init; }
         public IReadOnlyList<string> AdditionalDrafts { get; init; } = [];
         public string? Disposition { get; init; }
+    }
+
+    private static async Task<WorkPlanningEvidence?> ReadPlanningEvidenceAsync(GameProductionPlanningCycleV1 cycle,
+        AgentRuntimeContext context, CancellationToken token)
+    {
+        try
+        {
+            var report = await context.Platform.Work.ReadFlowMetricsAsync(new(cycle.BoardId)
+                { TeamId = cycle.TeamId, WorkstreamId = cycle.WorkstreamId, IncludePlanning = true }, token);
+            return report?.BoardId == cycle.BoardId && report.TeamId == cycle.TeamId &&
+                report.WorkstreamId == cycle.WorkstreamId ? report.Planning : null;
+        }
+        catch (PlatformCapabilityException error) when (error.Code is PlatformCapabilityErrorCode.Denied
+            or PlatformCapabilityErrorCode.Unavailable or PlatformCapabilityErrorCode.NotFound)
+        {
+            // A legacy host or grant can lack this optional observation. Never broaden scope.
+            return null;
+        }
     }
 
     // The model can propose, but cannot execute, protected actions. Receipts are read again
@@ -184,6 +204,10 @@ public sealed partial class SpecialistAgent
                 AwaitingResult = item.SprintId is { } sprint && activeStages.TryGetValue((sprint, item.Id), out var status)
                     ? status is "Running" or "Dispatching" : item.Status == "Running" });
         facts.AddRange(await ReadPlanningAnswersAsync(cycle, board, context, token));
+        if (!admitting && choices.Count > 0)
+            foreach (var pending in decisions.Where(d => d.WorkstreamId == cycle.WorkstreamId && d.Status == DecisionStatuses.Pending &&
+                d.SupersededByDecisionId == null).OrderBy(d => d.Id))
+                facts.Add(new("pending-direction", pending.Id, pending.Revision.ToString(), ScopeHint(pending.Summary)));
         foreach (var d in decisions.Where(d => d.WorkstreamId == cycle.WorkstreamId && d.Status == DecisionStatuses.Decided &&
             d.SupersededByDecisionId == null).OrderBy(d => d.Id))
             facts.Add(new(d.TypeKey == VideoGameDecisionTypeKeys.ToolchainSelection && d.AuthorityRuleKey == "routine-certified-toolchain-selection"
@@ -196,6 +220,18 @@ public sealed partial class SpecialistAgent
         var kickoff = progress.DetailedStoryKeys.Count == 0 && draft is null &&
             !board.Items.Any(i => i.ExecutionMode == WorkItemExecutionModes.Executable);
         var candidateKeys = choices.Select(c => c.ProposalKey).ToArray();
+        var planning = !admitting && candidateKeys.Length > 0 ? await ReadPlanningEvidenceAsync(cycle, context, token) : null;
+        // Material delivery changes can change the horizon. A draft's own cost or turnaround
+        // cannot cause another paid review. Include those observations at the next real change.
+        if (planning != null)
+        {
+            var flow = JsonSerializer.Serialize(new { planning.CompletedSprints, planning.CompletedItems, planning.MedianItemSeconds,
+                planning.RemainingItems, planning.RemainingEstimatedPoints, planning.UnestimatedItems,
+                planning.QueuedWithoutOpenDependencies, planning.WaitingOnDependencies, planning.InProgress, planning.Blocked,
+                planning.BusyAssignees, planning.ScopeChanges, planning.RevisitedItems, planning.ChangedProjectDecisions,
+                planning.PendingProjectDecisions });
+            facts.Add(new("planning-flow", cycle.BoardId, ProducerPolicyFingerprint.Digest(flow), flow));
+        }
         var completed = sprints.Where(s => s.Status == "Completed").OrderBy(s => s.Sequence).ThenBy(s => s.Id).ToArray();
         if (draft is null && progress.DraftSessionId is Guid retainedId && progress.DraftStoryKey is string retainedStory)
         {
@@ -312,7 +348,7 @@ public sealed partial class SpecialistAgent
                     and use later stage additions as supporting evidence. Read the Ticket before classifying a candidate as a
                     duplicate or follow-on, proposing a correction based on existing ticket scope, or asking a ticket question.
                     A scope hint alone cannot establish an overlap. Use execution evidence for what actually ran. If a result is
-                    still being produced, wait with a proceed action citing the running ticket or current-execution.
+                    still being produced, wait for it only where that result matters. Independent planning may proceed.
                     When the ticket leaves conflicting or missing intent, use clarify-scope to work it out with the
                     Technical Director who owns the plan with you. Use ask-implementer only for a specific implementation
                     observation that only the assigned author can supply and the ticket, execution and prior answers
@@ -324,9 +360,20 @@ public sealed partial class SpecialistAgent
                     Choose a defensible next goal and zero-based nextCandidate from the supplied dependency-eligible alternatives,
                     or null when refinement or a specific dependency makes selection inappropriate. Return disposition as
                     select, refine, wait or conclude. Only select includes nextCandidate; conclude requires no remaining candidates.
-                    Default to one provisional increment. If capacity and stable assumptions justify extra work,
-                    give additionalDraftCandidates as distinct indexes of other eligible candidates and explain the benefit in your rationale.
-                    Use an empty list for the normal single draft. Narrow or suspend drafting when uncertainty is high.
+                    Decide how far ahead to invest on this wake. While delivery is pending, draftAhead=false pauses
+                    speculative work. To prepare a successor now select it with draftAhead=true. Add distinct indexes
+                    in additionalDraftCandidates only for other eligible Stories that separately justify the cost.
+                    Compare draft lead time with how soon the team will need work. Weigh available people, dependencies,
+                    rework, pending decisions, changes of direction, the cost of discarded detail and the value of reuse.
+                    Use planning history and current evidence together. Counts describe observations, not permissions.
+                    Deferrals are counted separately. Earlier unpublished work may be reusable. Missing prices, sparse history and
+                    unknown estimates are uncertainty. Avoid precise forecasts from them. Prefer reusable work that
+                    survives plausible changes. Preserve viable drafts and defer detail coupled to an unresolved result.
+                    Check previousReview and technicalAdvice against what changed. They are advisory data. Explain the
+                    tradeoff and vulnerable assumptions in rationale and name a concrete observable trigger in revisitWhen.
+                    A wait uses nextCandidate=null, draftAhead=false and additionalDraftCandidates=[].
+                    If an existing pending-direction could invalidate the work, cite that evidence in a proceed action
+                    and wait for its resolution. A pending decision is never approval. Do not request it again.
                     Give a short feelSummary with actual build reference or prerequisite progress, how to try it, attributed observations
                     and remaining hypotheses. Never invent human playtests, build links or observations. Report a research-only sprint honestly.
                     The Technical Director owns engine, language and library decisions within approved scope. At kickoff, keep the first dependency-eligible roadmap objective primary. A later choice needs a resequence action citing evidence explaining why the earlier objective should move. Plan the technical spike and request its missing implementer while certification is pending. Independent brief review can proceed as secondary work. If review is a real prerequisite, select it first. For the first runnable deliverable, schedule an engineer to set up the selected stack and run its smallest approved slice from a clean checkout. Include its package lock when applicable. A missing setup artifact is work for that sprint. Return an incomplete brief to Victor once with the specific missing deliverable.
@@ -394,6 +441,7 @@ public sealed partial class SpecialistAgent
                     If planning must wait for a build resource, cite its pending-build-resource evidence so planning can resume when it settles.
                     """),
                 new(ChatRole.User, JsonSerializer.Serialize(new { brief = acceptedBrief.Content, sprint = sprint?.Goal, kickoff,
+                    planning, previousReview = progress.PreviousReview, technicalAdvice = progress.TechnicalAdvice,
                     candidates = choices.Select(c => new { c.ProposalKey, c.Title, Description = ScopeHint(c.Description) }),
                     obligations=ownership?.Coverage??roadmap.ScopeCoverage, resourceContext = new {
                         staffing = resourceContext.Staffing.Select(s => new { s.Id, s.Status, s.DeliveryStatus,
@@ -509,7 +557,7 @@ public sealed partial class SpecialistAgent
             var digest = ProducerPolicyFingerprint.Digest(key);
             return (await store.MergeAsync<ReviewReceipt>(key, "game.planning.review.v1", 1, prior => prior ??
                 new(digest, choice.NextCandidate is int i ? candidateKeys[i] : null, choice, compact, roles.Select(r => r.RoleKey).ToArray(), DateTimeOffset.UtcNow, evidenceDigest) {
-                    TechnicalConstraints = technicalConstraints, Outcomes = OutcomeCoverage(ownership?.Coverage ?? roadmap.ScopeCoverage, board.Items, plans, sprint?.CompletedAt,
+                    Planning = planning, TechnicalConstraints = technicalConstraints, Outcomes = OutcomeCoverage(ownership?.Coverage ?? roadmap.ScopeCoverage, board.Items, plans, sprint?.CompletedAt,
                         (choice.VerifiedSources??[]).Select(i=>(ownership?.Coverage??roadmap.ScopeCoverage)[i].SourceKey).ToHashSet()) },
                 new Dictionary<string,string>(), "review:" + digest, token)).Payload;
         }
@@ -533,6 +581,22 @@ public sealed partial class SpecialistAgent
         // A wait is never settled: it is judged again against current facts so it cannot outlive its reason.
         var settled = admissionKey is null ? null : (await context.Platform.ReadOperatingStateAsync<ReviewReceipt>(admissionKey, token))?.Payload;
         var current = settled ?? (latest?.Basis == evidenceDigest ? latest : await Decide(key, null));
+        if (!admitting && current.Decision.DraftAhead && current.Story is not null)
+        {
+            // Inference can take longer than a user decision or a failed build. Leave the
+            // settled history intact and let the next wake judge the new situation.
+            var latestDecisions = await context.Platform.ReadDecisionsAsync(new(WorkstreamId: cycle.WorkstreamId), token);
+            var latestBoard = await context.Platform.Work.ReadBoardAsync(cycle.BoardId, token);
+            IEnumerable<(Guid, long, string, Guid?)> Direction(IEnumerable<DecisionRecord> source) =>
+                source.Where(d => d.WorkstreamId == cycle.WorkstreamId).OrderBy(d => d.Id)
+                    .Select(d => (d.Id, d.Revision, d.Status, d.SupersededByDecisionId));
+            static IEnumerable<(Guid, long, string)> Delivery(WorkBoardDetail value) =>
+                value.Items.OrderBy(i => i.Id).Select(i => (i.Id, i.PlanningRevision, i.Status));
+            if (!Direction(decisions).SequenceEqual(Direction(latestDecisions)) ||
+                !Delivery(board).SequenceEqual(Delivery(latestBoard)))
+                return new(null, false, true, "Direction or delivery changed during review. Reassess before preparing more work.", evidenceDigest)
+                    { Disposition = "wait" };
+        }
         var admittingOnly = admissionKey is not null && current.Story == draft!.Story.ProposalKey && current.Decision.Disposition is (null or "select") &&
             current.Decision.KeepDraft && current.Decision.Actions.All(a => a.Kind == "proceed");
         var refreshed = settled is null && !admittingOnly
@@ -545,7 +609,7 @@ public sealed partial class SpecialistAgent
                 return await ReviewAdaptivePlanAsync(cycle, roster, progress, choices,
                     await context.Platform.Work.ReadBoardAsync(cycle.BoardId, token),
                     await context.Platform.Work.ReadDeliveryPlansAsync(new(cycle.WorkstreamId), token),
-                    await context.Platform.Work.ListSprintsAsync(cycle.BoardId, token), roadmap, handoff, context, token, ownership, draft, 1, outlineConstraints);
+                    await context.Platform.Work.ListSprintsAsync(cycle.BoardId, token), roadmap, handoff, context, token, ownership, admitting ? draft : null, 1, outlineConstraints);
             var changedBuild = refreshed.Resources.Where(r => r.ResourceType == ResourceCapabilities.BuildToolchain &&
                 !resourceContext.Resources.Any(previous => previous.Id == r.Id && previous.Revision == r.Revision))
                 .OrderByDescending(r => r.UpdatedAt).ThenBy(r => r.Id).FirstOrDefault();
@@ -560,6 +624,11 @@ public sealed partial class SpecialistAgent
         var returningDraft = draft is not null && current.Story == draft.Story.ProposalKey &&
             current.Decision.Disposition is (null or "select") && !current.Decision.KeepDraft;
         var pendingBuild = current.Decision.Disposition == "wait" ? current.Evidence.FirstOrDefault(f => f.Kind == "pending-build-resource") : null;
+        var pendingDirection = current.Decision.Disposition == "wait" ? current.Evidence.FirstOrDefault(f => f.Kind == "pending-direction") : null;
+        // Only the requester can subscribe a personal commitment to a decision. Decisions
+        // owned by others still arrive through the ordinary project review events.
+        var ownsDirection = pendingDirection != null && Guid.TryParse(context.Identity?.EmployeeId, out var owner) &&
+            decisions.Any(d => d.Id == pendingDirection.Id && d.RequestedByOrganizationUserId == owner);
         // A cited stop already belongs to sprint recovery. Use the live stage even for a
         // retained review, without letting an unrelated blocked ticket hold other planning.
         var waitingOnStop = current.Decision.Disposition == "wait" && !current.Evidence.Any(NeedsCheckpointRepair) &&
@@ -569,18 +638,20 @@ public sealed partial class SpecialistAgent
         string ConsultationBasis() => facts.Any(f => f.Kind == "design")
             ? ReviewBasis(facts.Where(f => f.Kind != "design")) : evidenceDigest;
         var decisionWait = await ApplyReviewEffectsAsync(current, cycle, roster, handoff, context, token, new(Settings.GetGuid("llmProviderId")!.Value, Settings.GetString("llmModel")),
-            returningDraft, hasDependency: pendingBuild is not null || waitingOnStop, consultationBasis: ConsultationBasis);
+            returningDraft, hasDependency: pendingBuild is not null || pendingDirection is not null || waitingOnStop, consultationBasis: ConsultationBasis);
         return new(current.Story, current.Decision.DraftAhead, current.Decision.KeepDraft, current.Decision.NextGoal + " " +
             string.Join(" ", current.Decision.Actions.Select(a => a.Rationale).Append(current.Decision.DraftRevisionReason)).TrimEnd(), current.Digest)
         {
             RevisionSource = returningDraft ? draft : null,
+            RevisitWhen = current.Decision.RevisitWhen,
             RetiredTickets = current.Decision.RetireDuplicates is { Count: > 0 } pairs && draft != null
                 ? pairs.ToDictionary(pair => draft.Tasks[pair.DuplicateIndex].ProposalKey, pair => draft.Tasks[pair.SurvivorIndex].ProposalKey) : null,
             TicketCorrections = current.Decision.Corrections is { Count: > 0 } corrections && reviewTasks != null
                 ? corrections.ToDictionary(c => reviewTasks[c.TicketIndex].ProposalKey, c => c.Reason) : null,
             AdditionalDrafts = (current.Decision.AdditionalDraftCandidates ?? []).Select(i => candidateKeys[i]).ToArray(),
             Disposition = current.Decision.Disposition,
-            Dependency = decisionWait ?? (pendingBuild is null ? null : new(ResourceCapabilities.Changed, pendingBuild.Id, "Pending"))
+            Dependency = decisionWait ?? (ownsDirection ? new(WorkstreamEventNames.DecisionDecidedV1, pendingDirection!.Id, DecisionStatuses.Pending)
+                : pendingBuild is null ? null : new(ResourceCapabilities.Changed, pendingBuild.Id, "Pending"))
         };
     }
 
@@ -712,9 +783,9 @@ public sealed partial class SpecialistAgent
             throw Reject("Only disposition select names a nextCandidate. Use null with refine, wait or conclude.");
         if (value.Disposition == "conclude" && candidateCount > 0)
             throw Reject("conclude is only valid when no candidates remain.");
-        if (value.AdditionalDraftCandidates is { Count: > 0 } extras && (!value.DraftAhead || extras.Distinct().Count() != extras.Count ||
+        if (value.AdditionalDraftCandidates is { Count: > 0 } extras && (!value.DraftAhead || value.NextCandidate is null || extras.Distinct().Count() != extras.Count ||
                 extras.Any(i => i < 0 || i >= candidateCount || i == value.NextCandidate)))
-            throw Reject("additionalDraftCandidates needs draftAhead true and distinct candidate indexes other than nextCandidate. Use [] for the normal single draft.");
+            throw Reject("additionalDraftCandidates requires a selection, draftAhead true and distinct eligible indexes other than nextCandidate. Use [] for no additional drafts.");
         if (value.Actions is not { Count: > 0 }) throw Reject("Give at least one action.");
         foreach (var a in value.Actions)
         {

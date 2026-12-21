@@ -15,6 +15,7 @@ public sealed class ManifestTests
             Path.Combine(AppContext.BaseDirectory, "csweet-plugin.json"), CancellationToken.None);
         Assert.Equal(agent.AgentId, outputManifest.Id);
         Assert.Equal(agent.Version, outputManifest.Version);
+        Assert.Contains(outputManifest.Requires, x => x.Name == "work.flow-metrics.read.v1" && x.Scope == "team");
         var project = System.Xml.Linq.XDocument.Load(Path.Combine(RepositoryRoot(),
             "src/CSweet.Agent.Producer.VideoGame/CSweet.Agent.Producer.VideoGame.csproj"));
         Assert.Equal(agent.Version, project.Descendants("Version").Single().Value);
