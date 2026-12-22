@@ -1,6 +1,6 @@
-# Producer 6.36.1
+# Producer 6.37.0
 
-[Version 6.36.1](releases/6.36.1.md) · Acceptance checks integrated evidence against the required user flow and existing behavior.
+[Version 6.37.0](releases/6.37.0.md) · Project cards and direct chats share the same one-sentence manager update.
 
 [Version 6.36.0](releases/6.36.0.md) · Gabriel uses the existing team grant for `work.flow-metrics.read.v1` to compare the time needed to prepare work with remaining delivery, uncertainty and past rework. He can pause, keep a draft or ask for several independent drafts. A pending direction or technical deferral can change that assessment. Missing measurements stay unknown.
 
@@ -241,7 +241,7 @@ Ticket assignment uses exact roles as hard boundaries, required skills and capab
 ## Contract
 
 - Package ID: `com.csweet.video-game-producer`
-- Version: `6.36.1`
+- Version: `6.37.0`
 
 Project proposal drafts include descriptive `profileData` so manager-requested genre, platform and
 accessibility corrections can reach the submitted proposal. Revision recovery rereads the exact
@@ -332,7 +332,7 @@ project/manifest version, runtime identity comes from build metadata, and releas
 the published executable before packing. If a hire reports a different approved version, update
 through Installed Agents and open a fresh hiring review; an old retry retains its reviewed package.
 
-Built with `CSweet.Agent.SDK` 5.70.0 and `CSweet.WorkManagement.Contracts` 5.29.0, plus the bundled video-game extension source.
+Built with `CSweet.Agent.SDK` 5.71.0 and `CSweet.WorkManagement.Contracts` 5.29.0, plus the bundled video-game extension source.
 
 
 ## Extension ownership and isolated builds
