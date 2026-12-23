@@ -10,6 +10,8 @@ This repository contains one standalone C-Sweet protocol-v2 agent. Its purpose i
   Separate project behavior, evidence generation and validation through small public contracts.
   Assign each generated block one writer. Keep site and fixture targets distinct, validate
   retained evidence read-only and preserve independent QA.
+  Authorize recovery from accepted stage outcomes and remaining attempts. Keep browser
+  target selection with the assigned developer and preserve its checkpoint.
 
 - Keep `com.csweet.video-game-producer` and the current package version synchronized between agent
   code, `csweet-plugin.json`, tests, and releases.

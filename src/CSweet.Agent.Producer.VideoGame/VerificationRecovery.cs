@@ -38,18 +38,26 @@ internal static class VerificationRecovery
             { ExpectedAssignmentRevision = stage.AssignmentRevision };
     }
 
-    private static bool LegacyMutation(WorkExecutionOutcomeV1 result)
+    internal static bool LegacyValidation(WorkExecutionOutcomeV1 result, out string detail)
     {
         // Pre-upgrade agents emitted this fixed verifier envelope without a checkpoint reference.
         const string prefix = "A required check failed, so I couldn't verify that this work is ready.  " +
             "Please review the failing checks in the technical details and correct the cause. Then retry the ticket so I can run the checks again.  " +
             "### Technical details  - [application-validation-failed] ";
+        detail = "";
+        if (result.Evidence is not [] || result.Output.ValueKind != JsonValueKind.Object || result.Output.EnumerateObject().Any() ||
+            result.Diagnostics is not [string message] || message != result.Summary ||
+            !message.StartsWith(prefix, StringComparison.Ordinal)) return false;
+        detail = message[prefix.Length..];
+        return true;
+    }
+
+    private static bool LegacyMutation(WorkExecutionOutcomeV1 result)
+    {
         const string suffix = " exited -1: This check rewrote source or evidence during final verification. " +
             "Keep the generated output and use a read-only validation on it, or direct fresh captures to temporary storage.";
-        return result.Evidence is [] && !result.Output.EnumerateObject().Any() &&
-            result.Diagnostics is [string detail] && detail == result.Summary &&
-            detail.Length > prefix.Length + suffix.Length && detail.StartsWith(prefix, StringComparison.Ordinal) &&
+        return LegacyValidation(result, out var detail) && detail.Length > suffix.Length &&
             detail.EndsWith(suffix, StringComparison.Ordinal) &&
-            !detail[prefix.Length..^suffix.Length].Contains(" exited ", StringComparison.Ordinal);
+            !detail[..^suffix.Length].Contains(" exited ", StringComparison.Ordinal);
     }
 }
