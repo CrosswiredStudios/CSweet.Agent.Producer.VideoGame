@@ -977,6 +977,11 @@ public sealed partial class SpecialistAgent
                             stage?.LastSummary, stage?.LastError, stage?.LatestOutcome });
                     }
                 }
+                // The delivery recovery owner commissions independent advice and brings both
+                // answers back to management. A second planning decision would race that work.
+                if (stopped.Count == 1 && stopped[0].Stage is { StageKey: "quality",
+                    LatestOutcome: { Disposition: "Completed", OutcomeCode: "failed" or "changes_requested" } review } &&
+                    review.Evidence?.Any(e => e.Kind == "commit") == true) continue;
                 var facts = JsonSerializer.SerializeToElement(new { items = live.Items.Where(i => affected.Contains(i.Id))
                     .OrderBy(i => i.Id).Select(i => new { i.Id, i.Status, i.PlanningRevision }), observations });
                 var scope = await context.Platform.Artifacts.GetAsync(handoff.ArtifactId, token);

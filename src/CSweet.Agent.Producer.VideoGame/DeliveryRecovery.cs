@@ -23,6 +23,7 @@ public sealed partial class SpecialistAgent
             {
                 var stage = item.Stages.SingleOrDefault(x => x.StageKey == item.CurrentStageKey && x.Traversal == item.Traversal);
                 if (stage is null || (stoppedStage.HasValue && stage.Id != stoppedStage)) continue;
+                if (stoppedStage.HasValue && await ReconcileReviewAsync(board, execution, item, stage, context, token)) return true;
                 var request = ReviewProofRepair(board.Id, execution.Id, stage) ?? CheckpointRepair(board.Id, execution.Id, stage) ?? CorrectableDeliveryRetry(board.Id, execution.Id, stage);
                 if (request is null && stage.LatestOutcome?.Diagnostics?.Contains(TicketConversations.Discussion.Waiting) == true)
                 {
@@ -147,6 +148,7 @@ public sealed partial class SpecialistAgent
             foreach (var item in execution.Items.Where(x => x.Status is "Blocked" or "Failed"))
             {
                 var stage = item.Stages.SingleOrDefault(x => x.StageKey == item.CurrentStageKey && x.Traversal == item.Traversal);
+                if (stage is not null && await ReconcileReviewAsync(board, execution, item, stage, context, token)) continue;
                 if (stage is { Status: "Blocked", LatestOutcome: { } latest } &&
                     (latest.Diagnostics?.Contains(WorkExecutionDiagnostics.DecisionRequired) == true ||
                         latest.Disposition == WorkExecutionDispositions.Completed && latest.OutcomeCode is "changes_requested" or "rejected"))
@@ -222,6 +224,13 @@ public sealed partial class SpecialistAgent
     {
         if (!Guid.TryParse(context.Identity?.EmployeeId, out var manager)) return false;
         var decision = await DecisionContinuations.ReadCurrentAsync(context.Platform, decisionId, project, ct);
+        if (decision is not null && ReviewDecisionTarget(decision) is { } review)
+        {
+            var managed = (await context.Platform.Work.ListBoardsAsync(cancellationToken: ct)).SingleOrDefault(b =>
+                b.Id == review.BoardId && !b.IsArchived && b.WorkstreamId == project && b.ManagerOrganizationUserId == manager);
+            if (managed is not null) await EscalateDecisionBlockersAsync(managed, context, ct);
+            return true;
+        }
         if (decision is not { Status: DecisionStatuses.Decided, TypeKey: "video-game.management-direction.v1", TypeData: { } data } ||
             decision.RequestedByOrganizationUserId != manager || data.ValueKind != JsonValueKind.Object || !RequirementDecisions.IsGrounded(decision) ||
             !data.TryGetProperty("facts", out var facts) || facts.ValueKind != JsonValueKind.Object ||

@@ -76,6 +76,17 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase, IPerson
         if (WorkContributions.IsReply(request))
         {
             if (request.Transcript.Any(t => t.SpeakerOrganizationUserId == request.Self.OrganizationUserId &&
+                t.Artifact?.Type == WorkContributions.RequestType && t.Artifact.Key.StartsWith("review-advice:", StringComparison.Ordinal)))
+            {
+                var result = await WorkContributions.ReceiveAsync(request, context, cancellationToken);
+                if (result.Disposition == "Completed" && request.BoardSource?.BoardId is Guid boardId)
+                {
+                    var board = await context.Platform.Work.ReadBoardAsync(boardId, cancellationToken);
+                    await EscalateDecisionBlockersAsync(board.Board, context, cancellationToken);
+                }
+                return result;
+            }
+            if (request.Transcript.Any(t => t.SpeakerOrganizationUserId == request.Self.OrganizationUserId &&
                 t.Artifact?.Type == WorkContributions.RequestType && t.Artifact.Key.StartsWith("demo-advice:", StringComparison.Ordinal)))
                 return await ReceiveDemoAdviceAsync(request, context, cancellationToken);
             var advice = await WorkContributions.InterpretAsync(request, context, AdviceModel, cancellationToken);

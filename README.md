@@ -1,4 +1,6 @@
-# Producer 6.37.0
+# Producer 6.38.0
+
+[Version 6.38.0](releases/6.38.0.md) · The Producer reconciles stopped reviews with QA and technical reviewers and tracks the manager's next decision on the original ticket.
 
 [Version 6.37.0](releases/6.37.0.md) · Project cards and direct chats share the same one-sentence manager update.
 
@@ -241,7 +243,7 @@ Ticket assignment uses exact roles as hard boundaries, required skills and capab
 ## Contract
 
 - Package ID: `com.csweet.video-game-producer`
-- Version: `6.37.0`
+- Version: `6.38.0`
 
 Project proposal drafts include descriptive `profileData` so manager-requested genre, platform and
 accessibility corrections can reach the submitted proposal. Revision recovery rereads the exact
