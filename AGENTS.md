@@ -6,6 +6,11 @@ This repository contains one standalone C-Sweet protocol-v2 agent. Its purpose i
 
 ## Invariants
 
+- Apply SOLID to agent behavior and the work it admits. Check SDK capabilities first.
+  Separate project behavior, evidence generation and validation through small public contracts.
+  Assign each generated block one writer. Keep site and fixture targets distinct, validate
+  retained evidence read-only and preserve independent QA.
+
 - Keep `com.csweet.video-game-producer` and the current package version synchronized between agent
   code, `csweet-plugin.json`, tests, and releases.
 - The root manifest is the reviewed authority request. Keep `provides`, `requires`, events,

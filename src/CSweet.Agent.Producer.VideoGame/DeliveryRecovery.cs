@@ -8,7 +8,8 @@ namespace CSweet.Agent.Producer.VideoGame;
 
 public sealed partial class SpecialistAgent
 {
-    private async Task<bool> RetryCorrectableDeliveryFailuresAsync(WorkBoardSummary board, AgentRuntimeContext context, CancellationToken token, Guid? stoppedStage = null, Guid? discussionItem = null)
+    private async Task<bool> RetryCorrectableDeliveryFailuresAsync(WorkBoardSummary board, AgentRuntimeContext context, CancellationToken token,
+        Guid? stoppedStage = null, Guid? discussionItem = null, bool verificationOnly = false)
     {
         if (!Guid.TryParse(context.Identity?.EmployeeId, out var self) || board.ManagerOrganizationUserId != self) return false;
         var resumed = false;
@@ -24,7 +25,9 @@ public sealed partial class SpecialistAgent
                 var stage = item.Stages.SingleOrDefault(x => x.StageKey == item.CurrentStageKey && x.Traversal == item.Traversal);
                 if (stage is null || (stoppedStage.HasValue && stage.Id != stoppedStage)) continue;
                 if (stoppedStage.HasValue && await ReconcileReviewAsync(board, execution, item, stage, context, token)) return true;
-                var request = ReviewProofRepair(board.Id, execution.Id, stage) ?? CheckpointRepair(board.Id, execution.Id, stage) ?? CorrectableDeliveryRetry(board.Id, execution.Id, stage);
+                var request = VerificationRecovery.Repair(board.Id, execution.Id, stage);
+                if (verificationOnly && request is null) continue;
+                request ??= ReviewProofRepair(board.Id, execution.Id, stage) ?? CheckpointRepair(board.Id, execution.Id, stage) ?? CorrectableDeliveryRetry(board.Id, execution.Id, stage);
                 if (request is null && stage.LatestOutcome?.Diagnostics?.Contains(TicketConversations.Discussion.Waiting) == true)
                 {
                     var comments = await TicketConversations.Discussion.ReadAsync(board.Id, item.WorkItemId, context, token);

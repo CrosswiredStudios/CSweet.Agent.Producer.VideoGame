@@ -198,6 +198,9 @@ public sealed partial class SpecialistAgent
         var fingerprint = ProducerPolicyFingerprint.Digest(JsonSerializer.Serialize(new
         {
             board.Id, profileDigest, rosterRevision = roster?.Revision, qaManagerReviewProposalVersion = 3,
+            // A prior card for this same board shape may already have completed before a later
+            // traversal blocked. Discover pre-upgrade stops without needing the original event.
+            verificationRecovery = detail.Items.Any(t => t.Status == "Blocked") ? 1 : 0,
             // Assignment saves and claim metadata must not create a new recovery generation.
             items = detail.Items.OrderBy(t => t.Id).Select(t => new { t.Id, t.PlanningRevision, t.ParentItemId, t.SprintId, t.Status })
         }, ManagerJson));

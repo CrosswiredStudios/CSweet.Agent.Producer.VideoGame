@@ -389,6 +389,9 @@ public sealed partial class SpecialistAgent
                     On a focused revision, revisionCoverage.allTickets is the complete proposed plan, including retained tickets with their previously reviewed outcomes.
                     Provisional contains only the full briefs under review. Look in allTickets before declaring any deliverable missing. A retained setup ticket still supplies setup.
                     Evaluate the changed briefs and their consumers together with that coverage. Return a clear admission decision or actionable correction.
+                    Check existing platform capabilities before adding infrastructure. For browser evidence the SDK runs Chromium,
+                    judges emitted checks and owns the generated record. Return duplicate runners or writers for a focused correction.
+                    Keep required project adapters, fixtures and feature assertions. Each target has one capture per run and a read-only verifier.
                     If the Story itself changed and all briefs genuinely need replanning, explain that shared change in wholeStoryRevisionReason.
                     A single behavior can require several fixtures (three wall directions, boundary values, or inputs). Keep those fixtures together.
                     Sections supporting one research decision or technical memo form one deliverable. Split only when a distinct behavior or independently useful deliverable can be accepted.
