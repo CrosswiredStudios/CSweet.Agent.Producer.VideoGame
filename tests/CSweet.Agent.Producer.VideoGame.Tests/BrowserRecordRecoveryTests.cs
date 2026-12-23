@@ -6,6 +6,42 @@ namespace CSweet.Agent.Producer.VideoGame.Tests;
 public sealed class BrowserRecordRecoveryTests
 {
     [Fact]
+    public void Integration_repair_requires_the_current_platform_result_and_a_matching_author_checkpoint()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var digest = new string('d', 64);
+        var id = Guid.NewGuid();
+        var stopped = new WorkExecutionOutcomeV1(id, Guid.NewGuid(), "Blocked", "blocked", "Conflict",
+            JsonSerializer.SerializeToElement(new { checkpoint = digest, assignmentRevision = 8 }),
+            [new("checkpoint", "Retained workspace", digest)], ["development.integration_unresolved"]);
+        var author = new WorkStageExecutionResponse(id, "development", "AgentExecution", 7, "Blocked",
+            "AgentInstallation", null, Guid.NewGuid(), null, 1, "blocked", "Conflict", "Conflict", null, now)
+            { AssignmentRevision = 8, MaximumAttempts = 2, LatestOutcome = stopped };
+        var mergeId = Guid.NewGuid();
+        var conflict = new WorkExecutionOutcomeV1(mergeId, Guid.NewGuid(), "Completed", "integration_conflicts", "Prepared",
+            JsonSerializer.SerializeToElement(new { repositoryId = Guid.NewGuid(), publicationId = Guid.NewGuid(),
+                assignmentRevision = 7, sourceCommitSha = new string('a', 40), targetCommitSha = new string('b', 40),
+                reworkCommitSha = new string('c', 40), conflictPaths = new[] { "bootstrap.ts" } }), [], []);
+        var merge = new WorkStageExecutionResponse(mergeId, "task-integration", "TrustedPlatformAction", 6, "Completed",
+            "PlatformAction", null, null, HierarchicalWorkflows.TaskIntegrationAction, 1, "integration_conflicts",
+            "Prepared", null, null, now) { LatestOutcome = conflict };
+        var board = Guid.NewGuid();
+        var run = Guid.NewGuid();
+        RetryWorkStageExecutionRequest? Repair(WorkStageExecutionResponse current, WorkStageExecutionResponse prior) =>
+            IntegrationRecovery.Repair(board, run, new(Guid.NewGuid(), Guid.NewGuid(), "TASK", "development", 7,
+                "Blocked", "Conflict", [prior, current], now), current);
+        Assert.Equal(8, Repair(author, merge)!.ExpectedAssignmentRevision);
+        Assert.Null(Repair(author with { AttemptCount = 2 }, merge));
+        Assert.Null(Repair(author with { AssignmentRevision = 9 }, merge));
+        Assert.Null(Repair(author with { LatestOutcome = stopped with { Evidence = [] } }, merge));
+        Assert.Null(Repair(author with { LatestOutcome = stopped with { Diagnostics = ["development.integration_unresolved.exhausted"] } }, merge));
+        Assert.Null(Repair(author with { PrincipalKind = "Human" }, merge));
+        Assert.Null(Repair(author, merge with { Traversal = 5 }));
+        Assert.Null(Repair(author, merge with { StageType = "AgentExecution" }));
+        Assert.Null(Repair(author, merge with { LatestOutcome = conflict with { Output = JsonSerializer.SerializeToElement(new {}) } }));
+    }
+
+    [Fact]
     public void Only_a_current_second_stop_with_two_verified_targets_gets_one_stable_repair()
     {
         const string message = "A required check failed, so I couldn't verify that this work is ready.  Please review the failing checks in the technical details and correct the cause. Then retry the ticket so I can run the checks again.  ### Technical details  - [application-validation-failed] node tests/verify-observations.mjs exited 1: OBSERVATION RECORD CHECK FAILED: - Observed run must be the harness fixture build (fixture-passing scenario) - Observed run must not be the site build (neon-arena-shell scenario); regenerate from fixture/ instead of index.html - Observed run must list the fixture emitted events (fixture-result) - Observed run must not contain site-shell events (canvas-inspected, arena-sampled)";

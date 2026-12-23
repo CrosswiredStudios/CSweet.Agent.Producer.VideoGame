@@ -268,6 +268,8 @@ public sealed partial class SpecialistAgent
                     allTickets = draft.Tasks.Select((t, index) => new { index, t.ProposalKey, t.Title, t.DependencyProposalKeys,
                         previouslyReviewed = !inspected.Contains(t.ProposalKey),
                         outcome = OutcomeSummary(t.Description),
+                        plannedEdits = ScopeHint(t.Description.Split('\n').Select(line => line.Trim())
+                            .FirstOrDefault(line => line.StartsWith("Planned edits:", StringComparison.OrdinalIgnoreCase))),
                         storyCriteria = t.AcceptanceCriteria.Intersect(draft.Story.AcceptanceCriteria).Select(c => draft.Story.AcceptanceCriteria.ToList().IndexOf(c)) }) };
             }
         }
@@ -420,6 +422,11 @@ public sealed partial class SpecialistAgent
                     Inspect the boundaries inside each ticket even in a multi-ticket Story. For each dependency ask which output the consumer actually needs.
                     If a consumer could start before the whole prerequisite is complete, name that earlier result and the affected consumer in your revision to Victor.
                     Check which independent tickets can run in parallel given the roster. Estimate each ticket separately.
+                    Check planned edits against pending integration work. Favor independent modules when sequencing
+                    equal priorities. Keep overlap advisory. Require actual dependencies for missing interfaces,
+                    prerequisites and shared checks. Ask the technical owner to separate overlapping responsibilities
+                    when every feature would otherwise have to rewrite one entry point, test or aggregate record.
+                    Prefer a minimal runnable foundation with explicit extension points and one writer per output.
                     If copiesWholeStory is true and you keep the draft, supply singleDeliverableReason explaining why no partial result could be accepted.
                     Examine the provisional Story, its assumptions and current evidence. Set keepDraft true when the same draft remains suitable.
                     When you select the supplied draft's Story but its briefs need revision, set keepDraft false and include

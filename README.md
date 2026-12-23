@@ -1,6 +1,6 @@
-# Producer 6.39.1
+# Producer 6.40.0
 
-[Version 6.39.1](releases/6.39.1.md) · The Producer can recover a second-attempt browser record mismatch using separate receipts from the previous publication. Update the assigned developer first.
+[Version 6.40.0](releases/6.40.0.md) · The Producer considers overlapping changes during planning and resumes eligible integration repairs on startup or reconnect. Update the developer agents before the Producer.
 
 [Version 6.39.0](releases/6.39.0.md) · The Producer checks evidence ownership in proposed work and can recover a blocked verification once on the original assignment.
 
@@ -245,7 +245,7 @@ Ticket assignment uses exact roles as hard boundaries, required skills and capab
 ## Contract
 
 - Package ID: `com.csweet.video-game-producer`
-- Version: `6.39.1`
+- Version: `6.40.0`
 
 Project proposal drafts include descriptive `profileData` so manager-requested genre, platform and
 accessibility corrections can reach the submitted proposal. Revision recovery rereads the exact
