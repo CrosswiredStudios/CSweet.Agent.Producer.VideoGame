@@ -56,7 +56,8 @@ public sealed partial class SpecialistAgent
         WorkItemExecutionResponse item, WorkStageExecutionResponse stage, AgentRuntimeContext context, CancellationToken ct,
         DecisionRecord? wake = null)
     {
-        if (LaunchGap(stage) is not { } report || board.WorkstreamId is not Guid project ||
+        var software = SoftwareGap(stage);
+        if ((software ?? LaunchGap(stage)) is not { } report || board.WorkstreamId is not Guid project ||
             !Guid.TryParse(context.Identity?.EmployeeId, out var self) || board.ManagerOrganizationUserId != self) return false;
         var outcome = stage.LatestOutcome!;
         var commit = report.SourceCommitSha;
@@ -87,6 +88,9 @@ public sealed partial class SpecialistAgent
                 Status: "Accepted", RevisionId: not null }).ToArray() is not [var brief] ||
             board.IsArchived || board.TeamId is not Guid team || item.Status != "Blocked" || !SameIntegration(item, commit) ||
             stage.AttemptCount >= stage.MaximumAttempts) return true;
+
+        if (software != null)
+            return await ReviewSoftwareReportAsync(board, execution, item, stage, decision, selected, brief, report, context, ct);
 
         var launches = outcome.Evidence.Where(e => e.Kind == "qa-development-launch").ToArray();
         var finalReview = stage.AttemptCount > 1 || stage.AttemptCount + 1 == stage.MaximumAttempts || launches.Length != 0;

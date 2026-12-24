@@ -115,7 +115,7 @@ public sealed partial class SpecialistAgent
             !data.TryGetProperty("facts", out var facts) || facts.ValueKind != JsonValueKind.Object ||
             facts.Deserialize<StoppedWorkTarget>(AcceptanceJson) is not { LatestOutcome: { } old } target ||
             target.BoardId != work.BoardId || target.WorkItemId != work.WorkItemId ||
-            old.Evidence?.Any(e => e.Kind == "qa-development-launch" && e.Name == LaunchSkill) != true) return null;
+            old.Evidence?.Any(e => e.Kind == "qa-development-launch" && e.Name is LaunchSkill or CheckoutSkill) != true) return null;
         var board = (await context.Platform.Work.ListBoardsAsync(cancellationToken: ct)).SingleOrDefault(b =>
             b.Id == target.BoardId && !b.IsArchived && b.TeamId == work.TeamId && b.WorkstreamId == project && b.ManagerOrganizationUserId == self);
         if (board is null) return null;
@@ -124,11 +124,15 @@ public sealed partial class SpecialistAgent
         var execution = await context.Platform.Work.ReadOrchestrationAsync(new(board.Id, SprintId: sprint), ct);
         var item = execution?.Items.SingleOrDefault(i => i.WorkItemId == ticket.Id);
         var stage = item?.Stages.SingleOrDefault(s => s.Id == target.StageId && s.StageKey == "quality");
-        if (stage is null) return null;
+        if (stage is null || work.SprintId is Guid expected && sprint != expected) return null;
+        var software = SoftwareGap(stage with { LatestOutcome = old, Status = "Blocked" }) != null;
+        if (!software && old.Evidence?.Any(e => e.Kind == "qa-development-launch" && e.Name == LaunchSkill) != true)
+            return null;
         if (stage.Status != "Blocked" || stage.LatestOutcome?.AttemptId != old.AttemptId)
             return PersonalTodoResult.Completed("The original QA stop has advanced. The board retains the independent verification outcome.");
-        if (execution!.Status != "Active" || item!.CurrentStageKey != stage.StageKey || item.Traversal != stage.Traversal ||
-            !await RecoverQaDirectionAsync(board, execution, item, stage, context, ct, decision)) return null;
+        if (execution!.Status != "Active" || item!.CurrentStageKey != stage.StageKey || item.Traversal != stage.Traversal)
+            return null;
+        if (!await RecoverQaDirectionAsync(board, execution, item, stage, context, ct, decision) && !software) return null;
         return PersonalTodoResult.WaitingUntil(DateTimeOffset.UtcNow.Add(CoordinationReviewDelay),
             "The original ticket is awaiting tooling advice, management confirmation or independent QA.");
     }

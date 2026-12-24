@@ -1,4 +1,6 @@
-# Producer 6.43.0
+# Producer 6.43.1
+
+[Version 6.43.1](releases/6.43.1.md) · The Producer can resume an independent software permission check after the build reviewer replies and Headquarters verifies the integrated commit. Update Headquarters first.
 
 [Version 6.43.0](releases/6.43.0.md) · The manager can recover a repeated checkout evidence gap on the original ticket. Update QA to 5.15.0 and Director to 0.20.0 before updating the Producer.
 
