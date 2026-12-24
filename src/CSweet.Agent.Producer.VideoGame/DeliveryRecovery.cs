@@ -243,10 +243,10 @@ public sealed partial class SpecialistAgent
     {
         if (!Guid.TryParse(context.Identity?.EmployeeId, out var manager)) return false;
         var decision = await DecisionContinuations.ReadCurrentAsync(context.Platform, decisionId, project, ct);
-        if (decision is not null && ReviewDecisionTarget(decision) is { } review)
+        if (decision is not null && (ReviewDecisionTarget(decision)?.BoardId ?? CheckoutBinding(decision)?.BoardId) is Guid reviewBoard)
         {
             var managed = (await context.Platform.Work.ListBoardsAsync(cancellationToken: ct)).SingleOrDefault(b =>
-                b.Id == review.BoardId && !b.IsArchived && b.WorkstreamId == project && b.ManagerOrganizationUserId == manager);
+                b.Id == reviewBoard && !b.IsArchived && b.WorkstreamId == project && b.ManagerOrganizationUserId == manager);
             if (managed is not null) await EscalateDecisionBlockersAsync(managed, context, ct);
             return true;
         }

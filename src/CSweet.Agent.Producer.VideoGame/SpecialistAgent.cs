@@ -275,7 +275,7 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase, IPerson
             return HasStaffedExecution(ticket) && MissingDelegations(ticket).Count == 0 ? PersonalTodoResult.Completed("The existing ticket now has an eligible owner.")
                 : PersonalTodoResult.WaitingUntil(DateTimeOffset.UtcNow.Add(CoordinationReviewDelay), "Waiting for the approved delivery coverage.");
         }
-        return PersonalTodoResult.Blocked("This Producer personal commitment has no supported authoritative correlation.");
+        return await TrackRetestAsync(item, context, cancellationToken) ?? PersonalTodoResult.Blocked(UnsupportedCommitment);
     }
 
     protected override async Task HandleManagerAttentionReviewAsync(

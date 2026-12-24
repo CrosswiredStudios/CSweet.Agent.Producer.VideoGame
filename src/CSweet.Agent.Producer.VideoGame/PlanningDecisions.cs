@@ -13,7 +13,8 @@ public sealed partial class SpecialistAgent
         !decision.Evidence.Any(e => e.Kind == "board" && e.ResourceId != board);
 
     private static bool IsPlanningDirection(DecisionRecord decision, Guid workstreamId, string acceptedBriefDigest) =>
-        ReviewDecisionTarget(decision) is null && IsBriefDirection(decision, workstreamId, acceptedBriefDigest);
+        ReviewDecisionTarget(decision) is null && CheckoutBinding(decision) is null &&
+        IsBriefDirection(decision, workstreamId, acceptedBriefDigest);
 
     private static bool IsBriefDirection(DecisionRecord decision, Guid workstreamId, string acceptedBriefDigest) =>
         decision.WorkstreamId == workstreamId && decision.TypeKey == "video-game.management-direction.v1" &&

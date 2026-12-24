@@ -1,4 +1,6 @@
-# Producer 6.42.0
+# Producer 6.43.0
+
+[Version 6.43.0](releases/6.43.0.md) · The manager can recover a repeated checkout evidence gap on the original ticket. Update QA to 5.15.0 and Director to 0.20.0 before updating the Producer.
 
 [Version 6.42.0](releases/6.42.0.md) · The board manager can recover a stopped Vite development check after a tooling upgrade. The Producer follows the recorded direction through a board consultation and requests fresh QA on the original commit. Install QA 5.14.0 first.
 
