@@ -24,6 +24,12 @@ public sealed partial class SpecialistAgent
             {
                 var stage = item.Stages.SingleOrDefault(x => x.StageKey == item.CurrentStageKey && x.Traversal == item.Traversal);
                 if (stage is null || (stoppedStage.HasValue && stage.Id != stoppedStage)) continue;
+                if (await RecoverQaDirectionAsync(board, execution, item, stage, context, token))
+                {
+                    if (stoppedStage.HasValue || discussionItem.HasValue) return true;
+                    resumed = true;
+                    continue;
+                }
                 if (await ReturnMisplacedChecksAsync(board, item, stage, context, token))
                 {
                     if (stoppedStage.HasValue || discussionItem.HasValue) return true;
@@ -159,13 +165,14 @@ public sealed partial class SpecialistAgent
             foreach (var item in execution.Items.Where(x => x.Status is "Blocked" or "Failed"))
             {
                 var stage = item.Stages.SingleOrDefault(x => x.StageKey == item.CurrentStageKey && x.Traversal == item.Traversal);
-                if (stage is not null && (await ReturnMisplacedChecksAsync(board, item, stage, context, token) ||
+                if (stage is not null && (await RecoverQaDirectionAsync(board, execution, item, stage, context, token) ||
+                    await ReturnMisplacedChecksAsync(board, item, stage, context, token) ||
                     await ReconcileReviewAsync(board, execution, item, stage, context, token))) continue;
                 if (stage is { Status: "Blocked", LatestOutcome: { } latest } &&
                     (latest.Diagnostics?.Contains(WorkExecutionDiagnostics.DecisionRequired) == true ||
                         latest.Disposition == WorkExecutionDispositions.Completed && latest.OutcomeCode is "changes_requested" or "rejected"))
                 {
-                    await ResolveStoppedWorkAsync(board, execution.Id, item, stage, context, token);
+                    await ResolveStoppedWorkAsync(board, execution, item, stage, context, token);
                     continue;
                 }
                 (string Key, string Content)? revisionEscalation = null;
@@ -199,7 +206,7 @@ public sealed partial class SpecialistAgent
         (AgentOperatingStateKey.Create("stopped-work", new { boardId, workItemId, stageId = stage.Id }),
         JsonSerializer.SerializeToElement(new { boardId, workItemId, stageId = stage.Id, stage.LastOutcomeCode, stage.LastError, stage.LatestOutcome }, JsonSerializerOptions.Web));
 
-    private async Task ResolveStoppedWorkAsync(WorkBoardSummary board, Guid executionId, WorkItemExecutionResponse item,
+    private async Task ResolveStoppedWorkAsync(WorkBoardSummary board, WorkSprintExecutionResponse execution, WorkItemExecutionResponse item,
         WorkStageExecutionResponse stage, AgentRuntimeContext context, CancellationToken ct)
     {
         if (board.WorkstreamId is not Guid project) return;
@@ -221,8 +228,8 @@ public sealed partial class SpecialistAgent
                 owner.Revision, AgentOperatingStateKey.Create("work-resolution-dependency", new { itemId = owner.Id, decisionId = decision.Id, owner.Revision })) {
                     WorkContext = owner.WorkContext with { DecisionId = decision.Id }
                 }, ct);
-        if (decision.Status == DecisionStatuses.Decided)
-            await FollowStoppedWorkDecisionAsync(board.Id, executionId, item.WorkItemId, stage, decision, accepted.Content, facts, context, model, ct);
+        if (decision.Status == DecisionStatuses.Decided && !await RecoverQaDirectionAsync(board, execution, item, stage, context, ct, decision))
+            await FollowStoppedWorkDecisionAsync(board.Id, execution.Id, item.WorkItemId, stage, decision, accepted.Content, facts, context, model, ct);
     }
 
     private async Task<bool> ContinueStoppedWorkDecisionAsync(AgentEventEnvelope message, AgentRuntimeContext context, CancellationToken ct)
@@ -260,6 +267,7 @@ public sealed partial class SpecialistAgent
         var stage = item?.Stages.SingleOrDefault(s => s.Id == target.StageId && s.StageKey == item.CurrentStageKey && s.Traversal == item.Traversal);
         if (execution?.Status != "Active" || item?.Status != "Blocked" || stage?.Status != "Blocked" ||
             stage.LatestOutcome?.AttemptId != blocker.AttemptId) return true;
+        if (await RecoverQaDirectionAsync(board, execution, item, stage, context, ct, decision)) return true;
 
         var evidence = decision.Evidence.SingleOrDefault(e => e.Kind == "artifact" && e.TypeKey == "video-game.production-plan.v1" &&
             e.Status == "Accepted" && e.RevisionId.HasValue);

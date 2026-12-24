@@ -76,7 +76,8 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase, IPerson
         if (WorkContributions.IsReply(request))
         {
             if (request.Transcript.Any(t => t.SpeakerOrganizationUserId == request.Self.OrganizationUserId &&
-                t.Artifact?.Type == WorkContributions.RequestType && t.Artifact.Key.StartsWith("review-advice:", StringComparison.Ordinal)))
+                t.Artifact?.Type == WorkContributions.RequestType && (t.Artifact.Key.StartsWith("review-advice:", StringComparison.Ordinal) ||
+                    t.Artifact.Key.StartsWith("qa-investigation:", StringComparison.Ordinal))))
             {
                 var result = await WorkContributions.ReceiveAsync(request, context, cancellationToken);
                 if (result.Disposition == "Completed" && request.BoardSource?.BoardId is Guid boardId)

@@ -1,4 +1,6 @@
-# Producer 6.41.0
+# Producer 6.42.0
+
+[Version 6.42.0](releases/6.42.0.md) · The board manager can recover a stopped Vite development check after a tooling upgrade. The Producer follows the recorded direction through a board consultation and requests fresh QA on the original commit. Install QA 5.14.0 first.
 
 [Version 6.41.0](releases/6.41.0.md) · On startup or a stopped review, the assigned manager can use the existing delivery control grant to return misplaced document checks to linked open issues. Headquarters verifies ownership and schedules independent review on the retained submission. Upgrade Headquarters first.
 
@@ -247,7 +249,7 @@ Ticket assignment uses exact roles as hard boundaries, required skills and capab
 ## Contract
 
 - Package ID: `com.csweet.video-game-producer`
-- Version: `6.41.0`
+- Version: `6.42.0`
 
 Project proposal drafts include descriptive `profileData` so manager-requested genre, platform and
 accessibility corrections can reach the submitted proposal. Revision recovery rereads the exact
