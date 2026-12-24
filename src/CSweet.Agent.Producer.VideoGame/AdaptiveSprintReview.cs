@@ -429,6 +429,9 @@ public sealed partial class SpecialistAgent
                     Prefer a minimal runnable foundation with explicit extension points and one writer per output.
                     If copiesWholeStory is true and you keep the draft, supply singleDeliverableReason explaining why no partial result could be accepted.
                     Examine the provisional Story, its assumptions and current evidence. Set keepDraft true when the same draft remains suitable.
+                    Compare every acceptance criterion with the task's stated outcome, exclusions, inputs and authority.
+                    Return a correction if a ticket must both leave a decision pending and prove it happened, or if it
+                    requires another owner's future deliverable. Keep the obligation tracked with that owner.
                     When you select the supplied draft's Story but its briefs need revision, set keepDraft false and include
                     draftRevisionReason naming the affected task or criterion, the conflicting evidence and the correction Victor should make.
                     Return {disposition,nextGoal,nextCandidate,draftAhead,keepDraft,revisitWhen,feelSummary,actions:[{kind,rationale,capability,evidenceIndexes}],additionalDraftCandidates:[]}.

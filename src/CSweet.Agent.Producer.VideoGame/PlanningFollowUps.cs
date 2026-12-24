@@ -13,6 +13,7 @@ public sealed partial class SpecialistAgent
     private sealed record FollowUpObservation(Guid ItemId, Guid ExecutionId, long Revision, string Text);
     private sealed record FollowUpJudgment(string Verdict, int? EvidenceIndex, string Reason);
     private const string PlanningFollowUpPrefix = "planning-check:";
+    private static string EvidenceHeading(string check) => $"Evidence to collect: {check}\n\n";
 
     private static bool IsPlanningFollowUp(WorkIssueCaseResponse issue) =>
         issue.ObligationKey.StartsWith(PlanningFollowUpPrefix, StringComparison.Ordinal);
@@ -36,7 +37,7 @@ public sealed partial class SpecialistAgent
             if (previous is { Status: not "Open" }) continue;
             var check = tracked.GetValueOrDefault(key);
             var scope = check?.ScopeKeys ?? previous!.ScopeKeys;
-            var detail = check is null ? previous!.Detail : $"Evidence to collect: {check.Check}\n\nReview basis: {string.Join("\n", check.Evidence)}";
+            var detail = check is null ? previous!.Detail : EvidenceHeading(check.Check) + $"Review basis: {string.Join("\n", check.Evidence)}";
             var links = EvidenceWork(board, scope).Select(item => new WorkIssueLink("WorkItem", item.Id)).ToArray();
             if (previous is not null && previous.AccountableEmployeeId == board.Board.ManagerOrganizationUserId &&
                 previous.Detail == detail && scope.Order().SequenceEqual(previous.ScopeKeys.Order()) &&

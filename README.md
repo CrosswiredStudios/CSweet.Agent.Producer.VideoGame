@@ -1,4 +1,6 @@
-# Producer 6.40.0
+# Producer 6.41.0
+
+[Version 6.41.0](releases/6.41.0.md) · On startup or a stopped review, the assigned manager can use the existing delivery control grant to return misplaced document checks to linked open issues. Headquarters verifies ownership and schedules independent review on the retained submission. Upgrade Headquarters first.
 
 [Version 6.40.0](releases/6.40.0.md) · The Producer considers overlapping changes during planning and resumes eligible integration repairs on startup or reconnect. Update the developer agents before the Producer.
 
@@ -245,7 +247,7 @@ Ticket assignment uses exact roles as hard boundaries, required skills and capab
 ## Contract
 
 - Package ID: `com.csweet.video-game-producer`
-- Version: `6.40.0`
+- Version: `6.41.0`
 
 Project proposal drafts include descriptive `profileData` so manager-requested genre, platform and
 accessibility corrections can reach the submitted proposal. Revision recovery rereads the exact
@@ -336,7 +338,7 @@ project/manifest version, runtime identity comes from build metadata, and releas
 the published executable before packing. If a hire reports a different approved version, update
 through Installed Agents and open a fresh hiring review; an old retry retains its reviewed package.
 
-Built with `CSweet.Agent.SDK` 5.71.0 and `CSweet.WorkManagement.Contracts` 5.29.0, plus the bundled video-game extension source.
+Built with `CSweet.Agent.SDK` 5.71.0 and `CSweet.WorkManagement.Contracts` 5.30.0, plus the bundled video-game extension source.
 
 
 ## Extension ownership and isolated builds

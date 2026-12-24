@@ -294,8 +294,10 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase, IPerson
             // An installation update can follow a consumed stop event and a completed recovery card.
             // Rediscover the accepted outcome on currently managed active sprints before planning.
             var managed = await context.Platform.Work.ListBoardsAsync(cancellationToken: cancellationToken);
+            var handled = false;
             foreach (var board in managed.Where(b => !b.IsArchived && b.ManagerOrganizationUserId.ToString() == context.Identity?.EmployeeId))
-                if (await RetryCorrectableDeliveryFailuresAsync(board, context, cancellationToken, verificationOnly: true)) return;
+                handled |= await RetryCorrectableDeliveryFailuresAsync(board, context, cancellationToken, verificationOnly: true);
+            if (handled) return;
         }
         await RecoverSubmittedProjectsAsync(context, cancellationToken);
         await RecoverDiscussionAsync(context, cancellationToken);

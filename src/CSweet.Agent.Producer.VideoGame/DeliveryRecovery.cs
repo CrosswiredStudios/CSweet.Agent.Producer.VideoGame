@@ -24,6 +24,12 @@ public sealed partial class SpecialistAgent
             {
                 var stage = item.Stages.SingleOrDefault(x => x.StageKey == item.CurrentStageKey && x.Traversal == item.Traversal);
                 if (stage is null || (stoppedStage.HasValue && stage.Id != stoppedStage)) continue;
+                if (await ReturnMisplacedChecksAsync(board, item, stage, context, token))
+                {
+                    if (stoppedStage.HasValue || discussionItem.HasValue) return true;
+                    resumed = true;
+                    continue;
+                }
                 if (stoppedStage.HasValue && await ReconcileReviewAsync(board, execution, item, stage, context, token)) return true;
                 var request = IntegrationRecovery.Repair(board.Id, execution.Id, item, stage)
                     ?? VerificationRecovery.Repair(board.Id, execution.Id, stage)
@@ -153,7 +159,8 @@ public sealed partial class SpecialistAgent
             foreach (var item in execution.Items.Where(x => x.Status is "Blocked" or "Failed"))
             {
                 var stage = item.Stages.SingleOrDefault(x => x.StageKey == item.CurrentStageKey && x.Traversal == item.Traversal);
-                if (stage is not null && await ReconcileReviewAsync(board, execution, item, stage, context, token)) continue;
+                if (stage is not null && (await ReturnMisplacedChecksAsync(board, item, stage, context, token) ||
+                    await ReconcileReviewAsync(board, execution, item, stage, context, token))) continue;
                 if (stage is { Status: "Blocked", LatestOutcome: { } latest } &&
                     (latest.Diagnostics?.Contains(WorkExecutionDiagnostics.DecisionRequired) == true ||
                         latest.Disposition == WorkExecutionDispositions.Completed && latest.OutcomeCode is "changes_requested" or "rejected"))
