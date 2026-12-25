@@ -59,6 +59,29 @@ public sealed partial class SpecialistAgent
     private AgentLlmSelection DemoModel() => new(Settings.GetGuid("llmProviderId") ??
         throw new InvalidOperationException("Configure the Producer's planning model."), Settings.GetString("llmModel"));
 
+    private const string FirstPlayableDirection =
+        "Prioritize the first playable interaction. Deliver the smallest player action, visible game response and repeatable outcome " +
+        "with independent browser verification and a working development link. Include only the design values and infrastructure " +
+        "needed to play that loop. Defer additional content, power-ups, polish and unrelated paperwork until it works. " +
+        "Respect explicit prerequisites and approvals. Keep one engineer responsible for the approved repository declaration " +
+        "with the first runnable browser change. Preserve required source checks as well as a packaged-site gameplay check. ";
+
+    private sealed record BrowserCandidate(Guid WorkstreamId, Guid Id, Guid RepositoryId, string SourceRevision);
+    private sealed record RepairNeed(BrowserCandidate Target, string Instruction);
+
+    private static RepairNeed? RepositoryRepair(ProjectPipelineSnapshot snapshot)
+    {
+        if (snapshot.Readiness is not { Status: "AwaitingImplementation" or "NeedsRepair" } status ||
+            snapshot.Definitions.SingleOrDefault(d => d.RepositoryId == status.RepositoryId && d.Status == "Active") is not
+                { Execution: { } execution, WebRoot: not null } definition ||
+            snapshot.Runs.FirstOrDefault(r => r.RepositoryId == definition.RepositoryId) is not
+                { Status: "Failed", Trigger: "Story" or "Release", BuildId: Guid id } run) return null;
+        return new(new(snapshot.WorkstreamId, id, run.RepositoryId, run.CommitSha),
+            $"The integrated {run.Trigger} build failed. {status.Action} " +
+            $"Assign one engineer to repair {execution.Path} in the next runnable change. " +
+            "Keep the approved path and original verification. Require a successful site and independent gameplay evidence on the resulting commit.");
+    }
+
     private async Task ConsiderPlayableDemoAsync(WorkBoardSummary board, AgentRuntimeContext context, CancellationToken ct)
     {
         if (board.WorkstreamId is not Guid project || !Guid.TryParse(context.Identity?.ManagerEmployeeId, out var director)) return;
@@ -66,13 +89,34 @@ public sealed partial class SpecialistAgent
         var builds = await context.Platform.ReadBuildsAsync(new(WorkstreamId: project), ct);
         var pipeline = await context.Platform.Pipelines.ReadAsync(project, ct);
         var deployed = pipeline.Development;
+        if (pipeline.WorkstreamId != project) return;
+        if (RepositoryRepair(pipeline) is { } repair)
+        {
+            await RequestDemoRepairAsync(board, repair.Target, repair.Instruction, context, ct);
+            return;
+        }
         if (deployed == null && pipeline.Definitions.Any(p => p.Status == "Active")) return;
-        var build = builds.Where(b => b.WorkstreamId == project && (b.TeamId is null || b.TeamId == board.TeamId) &&
+        var legacy = builds.Where(b => b.WorkstreamId == project && (b.TeamId is null || b.TeamId == board.TeamId) &&
             (deployed == null || b.Id == deployed.BuildId && b.SourceRevision == deployed.CommitSha))
             .OrderByDescending(b => b.CreatedAt).ThenByDescending(b => b.Id).FirstOrDefault();
-        if (build == null || build.Status is "Queued" or "Running" or "Pending") return;
-        if (build.Status != DeliveryBuildStatuses.Succeeded || build.Provenance?.SourceRevision != build.SourceRevision ||
-            deployed == null && !build.Outputs.Any(f => f.RelativePath == "index.html" && f.ContentType.Split(';')[0].Trim().Equals("text/html", StringComparison.OrdinalIgnoreCase)))
+        BrowserCandidate build;
+        if (legacy == null)
+        {
+            if (pipeline.WorkstreamId != project || deployed == null ||
+                builds.Any(b => b.Id == deployed.BuildId) ||
+                !pipeline.Definitions.Any(p => p.RepositoryId == deployed.RepositoryId &&
+                    p.Status == "Active" && p.WebRoot != null && p.Execution != null) ||
+                !pipeline.Runs.Any(r => r.Status == "Succeeded" && r.RepositoryId == deployed.RepositoryId &&
+                    r.BuildId == deployed.BuildId && r.CommitSha == deployed.CommitSha)) return;
+            build = new(project, deployed.BuildId, deployed.RepositoryId, deployed.CommitSha);
+        }
+        else
+        {
+            if (legacy.Status is "Queued" or "Running" or "Pending") return;
+            build = new(project, legacy.Id, legacy.RepositoryId, legacy.SourceRevision);
+        }
+        if (legacy != null && (legacy.Status != DeliveryBuildStatuses.Succeeded || legacy.Provenance?.SourceRevision != build.SourceRevision ||
+            deployed == null && !legacy.Outputs.Any(f => f.RelativePath == "index.html" && f.ContentType.Split(';')[0].Trim().Equals("text/html", StringComparison.OrdinalIgnoreCase))))
         {
             await RequestDemoRepairAsync(board, build, "Provide a successful downloadable browser package at the intended revision.", context, ct);
             return;
@@ -144,7 +188,7 @@ public sealed partial class SpecialistAgent
             await RecoverDemoDecisionsAsync(project, context, ct);
     }
 
-    private static async Task RequestDemoRepairAsync(WorkBoardSummary board, DeliveryBuildV2 build, string need, AgentRuntimeContext context, CancellationToken ct)
+    private static async Task RequestDemoRepairAsync(WorkBoardSummary board, BrowserCandidate build, string need, AgentRuntimeContext context, CancellationToken ct)
     {
         var project = build.WorkstreamId;
         if (board.TeamId is not Guid team) return;
@@ -163,7 +207,7 @@ public sealed partial class SpecialistAgent
     }
 
     // Aggregate QA retains the commands it actually executed. A smoke check alone cannot establish gameplay.
-    private static async Task<EvaluationSession?> RecordGameplayCheckAsync(DeliveryBuildV2 build, Guid board,
+    private static async Task<EvaluationSession?> RecordGameplayCheckAsync(BrowserCandidate build, Guid board,
         AgentRuntimeContext context, CancellationToken ct)
     {
         foreach (var plan in await ReadProjectDeliveryHistoryAsync(build.WorkstreamId, context, ct))

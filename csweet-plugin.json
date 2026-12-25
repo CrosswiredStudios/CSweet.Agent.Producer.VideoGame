@@ -20,7 +20,7 @@
   },
   "id": "com.csweet.video-game-producer",
   "name": "Gabriel Reyes",
-  "version": "6.46.1",
+  "version": "6.47.0",
   "publisher": {
     "id": "com.csweet",
     "name": "C-Sweet"
@@ -1046,6 +1046,7 @@
       "com.csweet.work-delivery.changed.v1",
       "com.csweet.evaluation-session.completed.v1",
       "com.csweet.build.published.v1",
+      "com.csweet.pipeline.changed.v1",
       "com.csweet.validation.completed.v1",
       "com.csweet.release-readiness.changed.v1",
       "com.csweet.workstream.project-setup.v1",

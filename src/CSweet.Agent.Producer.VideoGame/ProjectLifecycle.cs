@@ -111,6 +111,9 @@ public sealed partial class SpecialistAgent
     }
 
     private static bool PassedPlaytest(EvaluationSession evaluation, DeliveryBuildV2 build) =>
+        PassedPlaytest(evaluation, new BrowserCandidate(build.WorkstreamId, build.Id, build.RepositoryId, build.SourceRevision));
+
+    private static bool PassedPlaytest(EvaluationSession evaluation, BrowserCandidate build) =>
         evaluation.WorkstreamId == build.WorkstreamId && evaluation.BuildId == build.Id && evaluation.Status == "Completed" &&
         evaluation.TypeKey == VideoGameEvaluationTypeKeys.Playtest && evaluation.Report.ValueKind == JsonValueKind.Object &&
         evaluation.Evidence.Any(r => r.Kind == "build" && r.ResourceId == build.Id && r.Digest == build.SourceRevision && r.Status == "Passed") &&

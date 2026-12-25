@@ -630,7 +630,7 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase, IPerson
                 await RecoverDemoDecisionsAsync(project, context, cancellationToken);
             return;
         }
-        if (message.EventType is WorkstreamEventNames.BuildPublishedV1 or WorkstreamEventNames.EvaluationCompletedV1)
+        if (message.EventType is WorkstreamEventNames.BuildPublishedV1 or WorkstreamEventNames.EvaluationCompletedV1 or ProjectPipelineCapabilities.Changed)
         {
             var hint = message.Data.Deserialize<GenericResourceEvent>(JsonSerializerOptions.Web);
             if (hint?.Context.WorkstreamId is not { } project) return;
@@ -1038,6 +1038,7 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase, IPerson
         var separateDesignerBacklog = !adaptive && designer is not null;
         var technicalSession = await EnsurePlanningSessionAsync(technicalDirector, boardId, cycle,
             "Technical delivery and decomposition proposal",
+            FirstPlayableDirection +
             (adaptive ? "Group the approved outcomes into Epics and identify dependencies and uncertainties. Detail only the increment requested. " : TaskSizingDirection + "Decompose the accepted brief into a complete backlog, including containers, technical discovery, implementation, QA and packaging. ") +
                 (roleRepair is null ? RoleBoundary : RoleRepairObjective(roleRepair)),
             "video-game.production.technical-delivery-proposal.v1", memberDigests, managerDirections, context, cancellationToken,

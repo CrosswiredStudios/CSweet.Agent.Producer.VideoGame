@@ -163,6 +163,12 @@ public sealed partial class SpecialistAgent
         var roles = CoverageRoleCatalog(roster);
         var facts = new List<ReviewFact> { new("brief", handoff.ArtifactId, handoff.RevisionDigest, "Accepted production brief") };
         var demoFeedback = await context.Platform.ReadOperatingStateAsync<DemoJournal>(DemoKey(cycle.WorkstreamId), token);
+        if (plans.Any(p => p.Status == "Completed" && p.Executions?.Any(e => e.Candidate?.Repositories.Count > 0) == true))
+        {
+            var pipeline = await context.Platform.Pipelines.ReadAsync(cycle.WorkstreamId, token);
+            if (pipeline.WorkstreamId == cycle.WorkstreamId && RepositoryRepair(pipeline) is { } repair)
+                facts.Add(new("deployment-repair", repair.Target.Id, repair.Target.SourceRevision, repair.Instruction));
+        }
         var playerResponses = demoFeedback?.Payload.Feedback ?? [];
         foreach (var response in playerResponses.Where(r => !playerResponses.Any(later => later.ReplacesMessageId == r.MessageId)))
             facts.Add(new("player-feedback", response.MessageId, response.BuildId.ToString("N"),
@@ -296,7 +302,7 @@ public sealed partial class SpecialistAgent
         string ReviewBasis(IEnumerable<ReviewFact> inputs)
         {
             var evidenceDigest = ProducerPolicyFingerprint.Digest(JsonSerializer.Serialize(new {
-                modelContract = "ticket-scope.v12", resourceContext.Fingerprint, cycle.ApprovedPackageDigest, progress.OutlineDigest, candidateKeys, roster.Revision, ownership, outlineConstraints,
+                modelContract = "ticket-scope.v13", resourceContext.Fingerprint, cycle.ApprovedPackageDigest, progress.OutlineDigest, candidateKeys, roster.Revision, ownership, outlineConstraints,
                 material = inputs.OrderBy(f => f.Kind).ThenBy(f => f.Id),
                 candidateContent = choices, completed = completed.Select(s => s.Id) }));
             return draft is null ? evidenceDigest : ProducerPolicyFingerprint.Digest(JsonSerializer.Serialize(new {
@@ -376,6 +382,12 @@ public sealed partial class SpecialistAgent
                     A wait uses nextCandidate=null, draftAhead=false and additionalDraftCandidates=[].
                     If an existing pending-direction could invalidate the work, cite that evidence in a proceed action
                     and wait for its resolution. A pending decision is never approval. Do not request it again.
+                    Before the first playable, select the eligible work that gets an independently verified core interaction running soonest.
+                    If design is a prerequisite, take its indispensable gameplay values first. Reconsider broad dependencies with the
+                    technical owner. Defer optional mechanics and polish without dropping scope. Never bypass a genuine hold.
+                    On deployment-repair, prioritize a single repository declaration owner with the first browser change,
+                    a successful integrated site and a packaged-site interaction check. A source-only launch cannot close this gap.
+                    A production-sources document is a container. Resolve its pitch member before seeking another pitch decision.
                     Give a short feelSummary with actual build reference or prerequisite progress, how to try it, attributed observations
                     and remaining hypotheses. Never invent human playtests, build links or observations. Report a research-only sprint honestly.
                     The Technical Director owns engine, language and library decisions within approved scope. At kickoff, keep the first dependency-eligible roadmap objective primary. A later choice needs a resequence action citing evidence explaining why the earlier objective should move. Plan the technical spike and request its missing implementer while certification is pending. Independent brief review can proceed as secondary work. If review is a real prerequisite, select it first. For the first runnable deliverable, schedule an engineer to set up the selected stack and run its smallest approved slice from a clean checkout. Include its package lock when applicable. A missing setup artifact is work for that sprint. Return an incomplete brief to Victor once with the specific missing deliverable.

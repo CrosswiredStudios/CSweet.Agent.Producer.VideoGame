@@ -24,6 +24,21 @@ public sealed partial class SpecialistAgent
             {
                 var stage = item.Stages.SingleOrDefault(x => x.StageKey == item.CurrentStageKey && x.Traversal == item.Traversal);
                 if (stage is null || (stoppedStage.HasValue && stage.Id != stoppedStage)) continue;
+                if (stage is { StageKey: "specialist-execution", LatestOutcome.Disposition: WorkExecutionDispositions.Blocked } &&
+                    stage.AgentInstallationId?.ToString() == context.InstallationId &&
+                    stage.LatestOutcome.Diagnostics?.Contains(WorkExecutionDiagnostics.DecisionRequired) == true)
+                {
+                    await ResolveStoppedWorkAsync(board, execution, item, stage, context, token);
+                    if (stoppedStage.HasValue || discussionItem.HasValue) return true;
+                    resumed = true;
+                    continue;
+                }
+                if (await RecoverManagerAssignmentAsync(board, execution, item, stage, context, token))
+                {
+                    if (stoppedStage.HasValue || discussionItem.HasValue) return true;
+                    resumed = true;
+                    continue;
+                }
                 if (await RecoverQaDirectionAsync(board, execution, item, stage, context, token))
                 {
                     if (stoppedStage.HasValue || discussionItem.HasValue) return true;
@@ -228,6 +243,11 @@ public sealed partial class SpecialistAgent
                 owner.Revision, AgentOperatingStateKey.Create("work-resolution-dependency", new { itemId = owner.Id, decisionId = decision.Id, owner.Revision })) {
                     WorkContext = owner.WorkContext with { DecisionId = decision.Id }
                 }, ct);
+        if (PitchQuestion(decision) is { } target)
+        {
+            await CheckReturnedPitchAsync(decision, target, context, ct);
+            return;
+        }
         if (decision.Status == DecisionStatuses.Decided && !await RecoverQaDirectionAsync(board, execution, item, stage, context, ct, decision))
             await FollowStoppedWorkDecisionAsync(board.Id, execution.Id, item.WorkItemId, stage, decision, accepted.Content, facts, context, model, ct);
     }
@@ -243,6 +263,11 @@ public sealed partial class SpecialistAgent
     {
         if (!Guid.TryParse(context.Identity?.EmployeeId, out var manager)) return false;
         var decision = await DecisionContinuations.ReadCurrentAsync(context.Platform, decisionId, project, ct);
+        if (decision is not null && PitchQuestion(decision) is { } targetPitch)
+        {
+            await CheckReturnedPitchAsync(decision, targetPitch, context, ct);
+            return true;
+        }
         if (decision is not null && (ReviewDecisionTarget(decision)?.BoardId ?? CheckoutBinding(decision)?.BoardId) is Guid reviewBoard)
         {
             var managed = (await context.Platform.Work.ListBoardsAsync(cancellationToken: ct)).SingleOrDefault(b =>

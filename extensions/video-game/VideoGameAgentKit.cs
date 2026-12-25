@@ -145,6 +145,18 @@ public abstract class VideoGameManagerAgentBase : CSweetManagerAgentBase
 
     protected virtual ChatOptions? ResponseOptions() => null;
 
+    protected virtual Task<string> ExecutionRoleAsync(WorkExecutionAssignment assignment, AgentRuntimeContext context,
+        CancellationToken token) => Task.FromResult(RoleKey);
+
+    protected sealed class DocumentDecisionRequiredException(string reason, JsonElement evidence) : InvalidOperationException(reason)
+    {
+        public JsonElement Evidence { get; } = evidence;
+    }
+
+    protected virtual Task<string?> VerifiedDocumentAsync(WorkExecutionAssignment assignment,
+        WorkExecutionInputV1 input, IChatClient client,
+        AgentRuntimeContext context, CancellationToken token) => Task.FromResult<string?>(null);
+
     public override Task<AgentCoordinationTurnResult> HandleCoordinationTurnAsync(
         AgentCoordinationTurnRequest request,
         AgentRuntimeContext context,
@@ -311,7 +323,7 @@ public abstract class VideoGameManagerAgentBase : CSweetManagerAgentBase
         catch (JsonException) { return AgentWorkResult.Failure("The standard work execution assignment is invalid."); }
         if (assignment is null) return AgentWorkResult.Failure("The standard work execution assignment is required.");
         WorkExecutionInputV1 canonicalInput;
-        try { canonicalInput = SpecialistAssignmentValidator.Validate(assignment, RoleKey); }
+        try { canonicalInput = SpecialistAssignmentValidator.Validate(assignment, await ExecutionRoleAsync(assignment, context, cancellationToken)); }
         catch (Exception exception) when (exception is ArgumentException or UnauthorizedAccessException)
         { return AgentWorkResult.Failure(exception.Message); }
 
@@ -357,8 +369,9 @@ public abstract class VideoGameManagerAgentBase : CSweetManagerAgentBase
                 ?? throw new InvalidOperationException("A brokered LLM provider must be configured.");
             using var client = context.CreateChatClient(new AgentLlmSelection(provider, Settings.GetString("llmModel"),
                 new AgentLlmInvocationContext(null, null, $"video-game-specialist:{RoleKey}")));
-            var markdown = await DocumentOutput.ComposeAsync(assignment, canonicalInput.Planning, sources,
-                context, client, RoleKey, RolePrompt, ResponseOptions(), cancellationToken);
+            var markdown = await VerifiedDocumentAsync(assignment, canonicalInput, client, context, cancellationToken)
+                ?? await DocumentOutput.ComposeAsync(assignment, canonicalInput.Planning, sources,
+                    context, client, RoleKey, RolePrompt, ResponseOptions(), cancellationToken);
             var itemTypeKey = assignment.Item.TryGetProperty("typeKey", out var typeKeyElement)
                 ? typeKeyElement.GetString() ?? assignment.StageKey
                 : assignment.StageKey;
@@ -418,7 +431,9 @@ public abstract class VideoGameManagerAgentBase : CSweetManagerAgentBase
                 $"specialist-blocked:{assignment.StageExecutionId:N}:{Digest(exception.Message)}", cancellationToken);
             return AgentWorkResult.Success(new WorkExecutionOutcomeV1(
                 assignment.StageExecutionId, assignment.AttemptId, WorkExecutionDispositions.Blocked,
-                "blocked", exception.Message, JsonSerializer.SerializeToElement(new { }), [],
+                "blocked", exception.Message, exception is DocumentDecisionRequiredException required
+                    ? required.Evidence : JsonSerializer.SerializeToElement(new { }), [],
+                exception is DocumentDecisionRequiredException ? [WorkExecutionDiagnostics.DecisionRequired] :
                 exception is DocumentDraftException ? [WorkExecutionDiagnostics.DraftCorrectionRequired] : [exception.Message]));
         }
     }

@@ -1,4 +1,6 @@
-# Producer 6.46.1
+# Producer 6.47.0
+
+[Version 6.47.0](releases/6.47.0.md) · Producer checks original pitch decisions and listens for `com.csweet.pipeline.changed.v1` to recheck managed projects. A failed integrated build goes to technical planning. A successful development site still needs independent gameplay evidence before nomination.
 
 [Version 6.46.1](releases/6.46.1.md) · Producer can retire replaced estimate requests, staff published refinements and keep unstaffed stories in the backlog. Update Headquarters first.
 
