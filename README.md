@@ -1,4 +1,6 @@
-# Producer 6.45.0
+# Producer 6.46.0
+
+[Version 6.46.0](releases/6.46.0.md) · When a clarification covers two original releases, Producer can supplement a saved hold with a separate technical review and request fresh QA on both commits in order. Update Headquarters and QA first.
 
 [Version 6.45.0](releases/6.45.0.md) · The Producer can resolve a clarification after rejection by requesting independent checks on the original commits. Update Headquarters and QA first.
 
