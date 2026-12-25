@@ -114,8 +114,7 @@ public sealed partial class SpecialistAgent
             !RequirementDecisions.IsGrounded(decision) || decision.TypeData is not { ValueKind: JsonValueKind.Object } data ||
             !data.TryGetProperty("facts", out var facts) || facts.ValueKind != JsonValueKind.Object ||
             facts.Deserialize<StoppedWorkTarget>(AcceptanceJson) is not { LatestOutcome: { } old } target ||
-            target.BoardId != work.BoardId || target.WorkItemId != work.WorkItemId ||
-            old.Evidence?.Any(e => e.Kind == "qa-development-launch" && e.Name is LaunchSkill or CheckoutSkill) != true) return null;
+            target.BoardId != work.BoardId || target.WorkItemId != work.WorkItemId) return null;
         var board = (await context.Platform.Work.ListBoardsAsync(cancellationToken: ct)).SingleOrDefault(b =>
             b.Id == target.BoardId && !b.IsArchived && b.TeamId == work.TeamId && b.WorkstreamId == project && b.ManagerOrganizationUserId == self);
         if (board is null) return null;
@@ -123,8 +122,19 @@ public sealed partial class SpecialistAgent
         if (ticket.SprintId is not Guid sprint) return null;
         var execution = await context.Platform.Work.ReadOrchestrationAsync(new(board.Id, SprintId: sprint), ct);
         var item = execution?.Items.SingleOrDefault(i => i.WorkItemId == ticket.Id);
-        var stage = item?.Stages.SingleOrDefault(s => s.Id == target.StageId && s.StageKey == "quality");
+        var stage = item?.Stages.SingleOrDefault(s => s.Id == target.StageId);
         if (stage is null || work.SprintId is Guid expected && sprint != expected) return null;
+        if (stage.StageKey == "specialist-execution" && old.Diagnostics?.Contains(WorkExecutionDiagnostics.DecisionRequired) == true)
+        {
+            if (stage.Status != "Blocked" || stage.LatestOutcome?.AttemptId != old.AttemptId)
+                return PersonalTodoResult.Completed("The original specialist stop has advanced. Review remains with the board.");
+            if (await RecoverRetainedCorrectionAsync(board, execution!, item!, stage, context, ct, decision))
+                return PersonalTodoResult.WaitingUntil(DateTimeOffset.UtcNow.Add(CoordinationReviewDelay),
+                    "Tracking the build reviewer's records and the independent check on the retained candidate.");
+            return null;
+        }
+        if (stage.StageKey != "quality" || old.Evidence?.Any(e => e.Kind == "qa-development-launch" &&
+            e.Name is LaunchSkill or CheckoutSkill) != true) return null;
         var software = SoftwareGap(stage with { LatestOutcome = old, Status = "Blocked" }) != null;
         if (!software && old.Evidence?.Any(e => e.Kind == "qa-development-launch" && e.Name == LaunchSkill) != true)
             return null;

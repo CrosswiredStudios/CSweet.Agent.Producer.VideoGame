@@ -56,6 +56,7 @@ public sealed partial class SpecialistAgent
         WorkItemExecutionResponse item, WorkStageExecutionResponse stage, AgentRuntimeContext context, CancellationToken ct,
         DecisionRecord? wake = null)
     {
+        if (await RecoverRetainedCorrectionAsync(board, execution, item, stage, context, ct, wake)) return true;
         var software = SoftwareGap(stage);
         if ((software ?? LaunchGap(stage)) is not { } report || board.WorkstreamId is not Guid project ||
             !Guid.TryParse(context.Identity?.EmployeeId, out var self) || board.ManagerOrganizationUserId != self) return false;
