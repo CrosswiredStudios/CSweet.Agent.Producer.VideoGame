@@ -1,6 +1,6 @@
-# Producer 6.44.0
+# Producer 6.45.0
 
-[Version 6.44.0](releases/6.44.0.md) · The Producer can investigate a stopped correction and request an independent check of an unchanged candidate. Update Headquarters and QA first.
+[Version 6.45.0](releases/6.45.0.md) · The Producer can resolve a clarification after rejection by requesting independent checks on the original commits. Update Headquarters and QA first.
 
 [Version 6.43.1](releases/6.43.1.md) · The Producer can resume an independent software permission check after the build reviewer replies and Headquarters verifies the integrated commit. Update Headquarters first.
 

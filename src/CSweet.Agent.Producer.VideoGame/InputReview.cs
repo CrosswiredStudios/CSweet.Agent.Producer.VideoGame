@@ -201,6 +201,9 @@ public sealed partial class SpecialistAgent
                 return PersonalTodoResult.Completed("This discussion no longer owns the current stop.");
             if (stage.AttemptCount >= stage.MaximumAttempts || run.Items.Any(i => i.WorkItemId != blocked && i.Status is "Blocked" or "Failed"))
                 return await ReferAsync("Review the stopped work or exhausted attempt budget before changing the schedule.");
+            if (stage.Traversal > 0 && await RecoverRetainedCorrectionAsync(detail.Board, run, item, stage, context, ct, null))
+                return PersonalTodoResult.WaitingUntil(DateTimeOffset.UtcNow.Add(CoordinationReviewDelay),
+                    "Reviewing the retained submission with the responsible owner and independent verifier.");
             if (!SafeBoundary(run, blocked, stage.Id))
                 return PersonalTodoResult.WaitingUntil(DateTimeOffset.UtcNow.Add(CoordinationReviewDelay),
                     AwaitingInputBoundary);
