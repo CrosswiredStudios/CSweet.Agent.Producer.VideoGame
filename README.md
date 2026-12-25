@@ -1,4 +1,6 @@
-# Producer 6.46.0
+# Producer 6.46.1
+
+[Version 6.46.1](releases/6.46.1.md) · Producer can retire replaced estimate requests, staff published refinements and keep unstaffed stories in the backlog. Update Headquarters first.
 
 [Version 6.46.0](releases/6.46.0.md) · When a clarification covers two original releases, Producer can supplement a saved hold with a separate technical review and request fresh QA on both commits in order. Update Headquarters and QA first.
 

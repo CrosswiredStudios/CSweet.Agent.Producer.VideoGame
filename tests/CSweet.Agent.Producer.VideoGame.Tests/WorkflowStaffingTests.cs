@@ -1,11 +1,47 @@
 using System.Text.Json;
 using CSweet.Agent.SDK;
+using CSweet.Agent.Testing;
 using CSweet.WorkManagement.Contracts;
 
 namespace CSweet.Agent.Producer.VideoGame.Tests;
 
 public sealed class WorkflowStaffingTests
 {
+    [Theory]
+    [InlineData("accepted", true)]
+    [InlineData("wrong-manager", false)]
+    [InlineData("wrong-board", false)]
+    [InlineData("unpublished", false)]
+    [InlineData("foreign-story", false)]
+    [InlineData("other-version", false)]
+    public async Task Refined_story_requires_its_own_completed_publication(string scenario, bool expected)
+    {
+        var board = Guid.NewGuid();
+        var manager = Guid.NewGuid();
+        var source = Guid.NewGuid();
+        var story = JsonSerializer.Deserialize<WorkItem>("{}")! with { Id = Guid.NewGuid(), Kind = "Story",
+            ProposalProvenance = new(source, "digest", "refinement-proposal-item:v1:story") };
+        var contributor = new AgentCoordinationParticipant(Guid.NewGuid(), Guid.NewGuid(), "Reviewer", "technical");
+        var answer = new AgentCoordinationArtifact(ScopedWorkRefinement.AnswerType, "1.0", "request", 1, true,
+            JsonSerializer.SerializeToElement(new { }), scenario == "other-version" ? "other" : "digest");
+        var session = JsonSerializer.Deserialize<AgentCoordinationSession>("{}")! with
+        {
+            Id = source, Status = "Completed", BoardSource = new(scenario == "wrong-board" ? Guid.NewGuid() : board),
+            Initiator = new(scenario == "wrong-manager" ? Guid.NewGuid() : manager, Guid.NewGuid(), "Producer", "manager"),
+            Target = contributor, Turns = [new(Guid.NewGuid(), 1, contributor.OrganizationUserId, "Completed", "Published", DateTimeOffset.UtcNow, answer)]
+        };
+        var runtime = new AgentTestRuntime().RegisterCapability<ReadAgentCoordinationRequest, AgentCoordinationSession>(
+            CommunicationCapabilities.CoordinationRead, (request, _) => {
+                Assert.Equal(source, request.SessionId);
+                return Task.FromResult(session);
+            });
+        var state = new OperatingStateFixture(runtime);
+        if (scenario != "unpublished")
+            state.Seed(AgentOperatingStateKey.Create("remaining-work-publication:v1", new { key = "request", Digest = "digest" }),
+                new { ItemIds = new[] { scenario == "foreign-story" ? Guid.NewGuid() : story.Id } });
+        Assert.Equal(expected, await SpecialistAgent.PublishedRefinementAsync(story, board, manager, runtime.CreateContext(), default));
+    }
+
     [Theory]
     [InlineData("Active")]
     [InlineData("Paused")]

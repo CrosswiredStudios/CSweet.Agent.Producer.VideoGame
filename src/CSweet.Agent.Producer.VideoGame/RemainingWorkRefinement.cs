@@ -7,6 +7,27 @@ namespace CSweet.Agent.Producer.VideoGame;
 
 public sealed partial class SpecialistAgent
 {
+    // A completed refinement can publish several Stories independently of the roadmap.
+    // A sprint selection alone does not establish that the manager accepted the proposal.
+    internal static async Task<bool> PublishedRefinementAsync(WorkItem story, Guid board, Guid manager,
+        AgentRuntimeContext context, CancellationToken token)
+    {
+        if (story.ProposalProvenance is not { } source ||
+            !source.ProposalItemKey.StartsWith("refinement-proposal-item:v1:", StringComparison.Ordinal)) return false;
+        var session = await context.Platform.Communication.ReadCoordinationAsync(source.CoordinationSessionId, token);
+        if (session.Status != "Completed" || session.BoardSource?.BoardId != board ||
+            session.Initiator.OrganizationUserId != manager || session.Id != source.CoordinationSessionId) return false;
+        var answer = session.Turns.LastOrDefault(turn => turn.SpeakerOrganizationUserId == session.Target.OrganizationUserId);
+        if (answer is not { Disposition: "Completed", Artifact: { Type: ScopedWorkRefinement.AnswerType, IsFinalPage: true } artifact } ||
+            artifact.Digest != source.ArtifactDigest) return false;
+        var publication = await context.Platform.ReadOperatingStateAsync<MissingWorkPublication>(
+            RefinementPublicationKey(artifact.Key, artifact.Digest), token);
+        return publication?.Payload.ItemIds.Contains(story.Id) == true;
+    }
+
+    internal static string RefinementPublicationKey(string key, string digest) =>
+        AgentOperatingStateKey.Create("remaining-work-publication:v1", new { key, Digest = digest });
+
     private sealed record MissingWorkIntent(Guid SessionId, string Key, WorkRefinementRequest Request);
     private sealed record MissingWorkPublication(IReadOnlyList<Guid> ItemIds);
     private Task<PersonalTodoResult> RefineRemainingApprovedWorkAsync(GameProductionPlanningCycleV1 cycle,
@@ -80,7 +101,7 @@ public sealed partial class SpecialistAgent
         if (!judgment.WithinApprovedScope) return PersonalTodoResult.Blocked("The retained refinement needs reconciliation with its owner: " + judgment.Reason);
         if (correctionCurrent != null && !await correctionCurrent())
             return PersonalTodoResult.Blocked("The rejected candidate, finding or planning authority changed during review. Reconcile before publication.");
-        var publication = await DurableWorkHandoff.GetOrCreateAsync(AgentOperatingStateKey.Create("remaining-work-publication:v1", new { key, artifact.Digest }), "work.refinement-publication.v1", async () =>
+        var publication = await DurableWorkHandoff.GetOrCreateAsync(RefinementPublicationKey(key, artifact.Digest), "work.refinement-publication.v1", async () =>
             new MissingWorkPublication(await ScopedWorkRefinement.PublishAsync(inputRequest, draft, key + ":" + artifact.Digest, context, ct, new(current.Id, artifact.Digest, key))), context, ct);
         if (onPublished is not null) await onPublished(publication.ItemIds);
         return PersonalTodoResult.WaitingUntil(DateTimeOffset.UtcNow.Add(CoordinationReviewDelay),

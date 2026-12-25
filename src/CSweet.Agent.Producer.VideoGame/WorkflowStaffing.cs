@@ -85,9 +85,22 @@ public sealed partial class SpecialistAgent
                             .Select(f => $"demo-improvement:{f.MessageId:N}").ToHashSet();
                         var demoStories = detail.Items.Where(t => t.SprintId is Guid sprint && committed.Contains(sprint) && t.Status != "Cancelled" &&
                             t.ProposalProvenance is { } source && demoTasks.Contains(source.ProposalItemKey)).Select(t => t.ParentItemId).ToHashSet();
-                        var ids = pinned.Length == 1 ? StoryScopeIds(pinned[0]).ToArray() : detail.Items.Where(s =>
-                            s.Kind == "Story" && (demoStories.Contains(s.Id) || s.ProposalProvenance is { } provenance && cycle.Progressive.DetailedStoryKeys.Contains(provenance.ProposalItemKey)) &&
-                            !completed.Contains(s.Id) && detail.Items.Any(t => t.ParentItemId == s.Id && t.ExecutionMode == WorkItemExecutionModes.Executable && t.Status != "Cancelled" && t.SprintId is Guid sprint && committed.Contains(sprint))).Select(s => s.Id).ToArray();
+                        var selected = new List<Guid>();
+                        if (pinned.Length == 1) selected.AddRange(StoryScopeIds(pinned[0]));
+                        else
+                        {
+                            var parents = detail.Items.Where(t => t.ExecutionMode == WorkItemExecutionModes.Executable &&
+                                t.Status != "Cancelled" && t.SprintId is Guid sprint && committed.Contains(sprint))
+                                .Select(t => t.ParentItemId).ToHashSet();
+                            foreach (var story in detail.Items.Where(s => s.Kind == "Story" && !completed.Contains(s.Id) && parents.Contains(s.Id)))
+                            {
+                                if (demoStories.Contains(story.Id) ||
+                                    story.ProposalProvenance is { } source && cycle.Progressive.DetailedStoryKeys.Contains(source.ProposalItemKey) ||
+                                    await PublishedRefinementAsync(story, board.Id, manager, context, token))
+                                    selected.Add(story.Id);
+                            }
+                        }
+                        var ids = selected.ToArray();
                         if (ids.Length == 0) return null;
                         staffingStories = ids.ToHashSet();
                         var selectedTasks = detail.Items.Where(t => t.ParentItemId is Guid parent && ids.Contains(parent) &&
@@ -194,7 +207,7 @@ public sealed partial class SpecialistAgent
         var detail = await context.Platform.Work.ReadBoardAsync(board.Id, token);
         if (!detail.Items.Any(t => t.ExecutionMode == WorkItemExecutionModes.Executable &&
                 t.Status is not ("Done" or "Completed" or "Cancelled"))) return;
-        var roster = await ReadManagerTeamAsync(team, context, token);
+        var roster = await ReadManagerTeamAsync(team, context, token, project);
         var fingerprint = ProducerPolicyFingerprint.Digest(JsonSerializer.Serialize(new
         {
             board.Id, profileDigest, rosterRevision = roster?.Revision, qaManagerReviewProposalVersion = 3,
@@ -227,7 +240,7 @@ public sealed partial class SpecialistAgent
         if (board.TeamId != team || board.WorkstreamId != project || board.ManagerOrganizationUserId is not { } manager || manager.ToString() != context.Identity?.EmployeeId)
             return PersonalTodoResult.Blocked("The Producer no longer manages this board and team.");
         var workstream = await context.Platform.ReadWorkstreamAsync(new(project), token);
-        var roster = await ReadManagerTeamAsync(team, context, token);
+        var roster = await ReadManagerTeamAsync(team, context, token, project);
         if (roster is null) return PersonalTodoResult.RetryLater("The approved team is unavailable.");
         string? gap;
         try

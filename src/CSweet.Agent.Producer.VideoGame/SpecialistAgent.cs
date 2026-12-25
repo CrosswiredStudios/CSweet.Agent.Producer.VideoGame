@@ -1340,8 +1340,28 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase, IPerson
         var workstream = await context.Platform.ReadWorkstreamAsync(new ReadWorkstreamRequest(workstreamId), cancellationToken);
         var planningState = await context.Platform.ReadOperatingStateAsync<ProducerOperatingState>(ProjectStateKeys.Portfolio("producer"), cancellationToken);
         if (planningState?.Payload.PlanningCycles.TryGetValue(workstreamId, out var currentCycle) != true ||
-            currentCycle is null || currentCycle.ReconciledDigest != source.SourceFingerprint)
+            currentCycle is null)
             return PersonalTodoResult.RetryLater("The candidate planning evidence changed.");
+        if (currentCycle.ReconciledDigest != source.SourceFingerprint)
+        {
+            // Supersede ordinary estimates only when a scheduled replacement owns this exact sprint.
+            // A corrective, directed or prerequisite commitment carries its own continuation.
+            if (preparation is null && source.WorkItemId is null && source.DecisionId is null &&
+                currentCycle.ReconciledDigest is { Length: > 0 } digest &&
+                item.CorrelationId == SprintEstimationCorrelation(boardId, source.SourceFingerprint, sequence))
+            {
+                var current = SprintEstimationCorrelation(boardId, digest, sequence);
+                var directory = await context.Platform.PersonalTodo.ListAsync(cancellationToken);
+                if (directory.Boards.SelectMany(b => b.Items).Any(other =>
+                    other.OwnerOrganizationUserId == item.OwnerOrganizationUserId && other.ArchivedAt is null &&
+                    other.CorrelationId == current && other.Status is PersonalTodoStatuses.Ready or PersonalTodoStatuses.Running &&
+                    other.WorkContext is { WorkItemId: null, DecisionId: null } replacement &&
+                    replacement.SourceFingerprint == digest && replacement.WorkstreamId == workstreamId &&
+                    replacement.TeamId == teamId && replacement.BoardId == boardId))
+                    return PersonalTodoResult.Completed("A current estimate commitment already covers the revised sprint scope.");
+            }
+            return PersonalTodoResult.RetryLater("The candidate planning evidence changed.");
+        }
         await BindAvailableWorkAsync(boardId, roster, workstream.ProfileDefinitionDigest ?? string.Empty, context, cancellationToken, preparation?.Inputs);
         var board = await context.Platform.Work.ReadBoardAsync(boardId, cancellationToken);
         IReadOnlySet<Guid> authorizedCorrections = source.WorkItemId is Guid anchor
