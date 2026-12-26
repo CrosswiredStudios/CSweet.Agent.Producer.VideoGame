@@ -96,9 +96,12 @@ public sealed partial class SpecialistAgent
     private static async Task<ResourceChangeRequestResponse?> ProposeCoverageAsync(Guid workstreamId, Guid? boardId, AgentTeamContext roster,
         IReadOnlyList<WorkTechnicalDelegationRecommendation> requirements, AgentRuntimeContext context, CancellationToken token, string? acceptedBriefDigest = null, Guid? correctionOf = null, string? assessmentReason = null,
         bool reconcileCorrection = false, IReadOnlyDictionary<string, StaffingWorkDescription>? descriptions = null,
-        string? sprintScope = null, Func<ResourceChangeRequestResponse, string, IReadOnlyList<ResourceChangeRole>, Task<SprintStaffingAnswer>>? answerReview = null)
+        string? sprintScope = null, Func<ResourceChangeRequestResponse, string, IReadOnlyList<ResourceChangeRole>, Task<SprintStaffingAnswer>>? answerReview = null,
+        Guid? expectedReturn = null)
     {
-        var missing = requirements.Where(r => RoleTaxonomy.SelectAssignment(roster.Members,
+        var missing = requirements.Where(r => boardId is null ||
+                !IsReportingAuthority(roster, context.Identity?.ManagerEmployeeId, r.RequiredRoleKey))
+            .Where(r => RoleTaxonomy.SelectAssignment(roster.Members,
                 new WorkAssignmentRequirements(r.RequiredRoleKey, r.RequiredSpecializationKeys,
                     r.PreferredSpecializationKeys, r.RequiredCapabilityKeys)) is null)
             .GroupBy(x => x.RequiredRoleKey, StringComparer.Ordinal).ToList();
@@ -111,6 +114,7 @@ public sealed partial class SpecialistAgent
         var requests = current.Requests
             .Where(x => x.TeamId == teamId).OrderByDescending(x => x.CreatedAt).ToList();
         var latest = sprintScope is null ? null : StaffingReviews.Latest(requests, producerId, directorId, teamId, workstreamId);
+        if (expectedReturn.HasValue && (latest?.Id != expectedReturn || latest.Status != "RevisionRequested")) return null;
         var approved = requests.FirstOrDefault(x => x.Status == "Approved");
         var correction = current.Corrections.SingleOrDefault(x => x.SourceRequestId == approved?.Id && x.RequesterOrganizationUserId == producerId &&
             x.TeamId == Guid.Parse(roster.TeamId) && x.WorkstreamId == workstreamId && x.Status == "Pending");
@@ -118,6 +122,7 @@ public sealed partial class SpecialistAgent
             x.WorkstreamId == workstreamId && x.Status == "Pending") is { } pending)
             return sprintScope is not null || pending.CorrectionId == correction?.Id && missing.All(g => pending.Roles.Any(r => r.RoleKey == g.Key))
                 ? pending : null;
+        if (expectedReturn.HasValue && correction is not null) return null;
         if (missing.Count == 0 && correction is null) return null;
         var roles = CorrectedBaseRoles(approved?.Roles ?? [], correction, roster).ToList();
         var additions = new List<ResourceChangeRole>();
@@ -195,6 +200,7 @@ public sealed partial class SpecialistAgent
             }
             correctionOf = latest.Id;
         }
+        if (expectedReturn.HasValue && correctionOf != expectedReturn) return null;
         var fingerprint = ProducerPolicyFingerprint.Digest(JsonSerializer.Serialize(new
             { workstreamId, roster.Revision, roles, evidenceRevision,
                 correction = correction is null ? null : new { correction.Id, correction.Revision, correction.SourceRequestId } }));

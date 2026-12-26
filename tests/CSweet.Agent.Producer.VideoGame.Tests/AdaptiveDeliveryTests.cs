@@ -6,6 +6,49 @@ namespace CSweet.Agent.Producer.VideoGame.Tests;
 public sealed class AdaptiveDeliveryTests
 {
     [Fact]
+    public void Published_story_supersedes_its_earlier_provisional_pointer_only_after_publication()
+    {
+        var published = Guid.NewGuid();
+        var progress = new ProgressivePlanningProgress("scope", "outline", "direction", ["design"], published,
+            ScheduledArtifactDigest: "published-digest")
+        {
+            DraftStoryKey = "design", DraftSessionId = Guid.NewGuid(), DraftBasis = "older", DraftDirection = "original",
+            AcceptedBases = new Dictionary<string, string> { ["design"] = "corrected" },
+            AdditionalDrafts = new Dictionary<string, ProvisionalStory> {
+                ["design"] = new(Guid.NewGuid(), "old", "original", "parent"),
+                ["controls"] = new(Guid.NewGuid(), "next", "direction", "parent")
+            }
+        };
+        Assert.Same(progress, SpecialistAgent.RetirePublishedDrafts(progress));
+        var pending = progress with { LastPublishedSessionId = published, PendingStoryKey = "design" };
+        Assert.Same(pending, SpecialistAgent.RetirePublishedDrafts(pending));
+        var result = SpecialistAgent.RetirePublishedDrafts(pending with { PendingStoryKey = null });
+        Assert.Null(result.DraftSessionId);
+        Assert.Null(result.DraftStoryKey);
+        Assert.Equal("controls", Assert.Single(result.AdditionalDrafts).Key);
+        Assert.Equal("corrected", result.AcceptedBases["design"]);
+        Assert.Equal(published, result.LastPublishedSessionId);
+        Assert.Same(result, SpecialistAgent.RetirePublishedDrafts(result));
+    }
+
+    [Fact]
+    public void Reporting_authority_stays_with_the_current_officeholder_without_suppressing_unrelated_specialties()
+    {
+        var manager = Guid.NewGuid();
+        var director = new AgentTeammate(manager.ToString(), "Director", "Agent", null, null, "Manager", "Online")
+        {
+            DeclaredRoleKeys = ["manager", "game-director", "game-designer"], EffectiveCapabilities = []
+        };
+        var roster = new AgentTeamContext(Guid.NewGuid().ToString(), "team", "Studio", 1,
+            manager.ToString(), director.DisplayName, [director], [], 1, false);
+        Assert.True(SpecialistAgent.IsReportingAuthority(roster, manager.ToString("N"), "game-director"));
+        Assert.False(SpecialistAgent.IsReportingAuthority(roster, Guid.NewGuid().ToString(), "game-director"));
+        Assert.False(SpecialistAgent.IsReportingAuthority(roster, manager.ToString(), "game-designer"));
+        Assert.False(SpecialistAgent.IsReportingAuthority(roster, manager.ToString(), "game-ui-ux-accessibility-designer"));
+        Assert.False(SpecialistAgent.IsReportingAuthority(roster with { Members = [] }, manager.ToString(), "game-director"));
+    }
+
+    [Fact]
     public async Task FailedContributionReadDoesNotSuppressRetainedPlanningRecoveryAndBothFailuresRemainVisible()
     {
         var owner=Guid.NewGuid(); var board=System.Text.Json.JsonSerializer.Deserialize<WorkBoardSummary>("{}")! with {

@@ -426,7 +426,11 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase, IPerson
                     {
                         await BindAvailableWorkAsync(board.Id, activeRoster, workstream.ProfileDefinitionDigest ?? string.Empty, context, planningToken);
                         if (accepted.Payload.PlanningCycles.TryGetValue(workstream.Id, out var reviewCycle))
+                        {
                             await RecoverSprintReviewsAsync(reviewCycle, handoff, activeRoster, context, planningToken);
+                            await ReconcileReturnedSprintRolesAsync(workstream.Id, board.Id, entry.ActiveTeam.TeamId,
+                                activeRoster, context, planningToken);
+                        }
                     }
                     _ = await EnsurePlanningCommitmentAsync(workstream, entry.ActiveTeam.TeamId, board.Id,
                         handoff.CoordinationSessionId, handoff.HandoffDigest, context, planningToken, handoff.RevisionDigest);
@@ -811,6 +815,12 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase, IPerson
                 if (existing.BlockReason.StartsWith("Repeated issue:", StringComparison.Ordinal)) return existing;
                 resourceDependencyChanged |= await AuthorizeContinuationRecoveryAsync(existing, "returned-story:" + reviewedDraft.ToString("N"), context, cancellationToken);
             }
+            // Only the reporting manager or owner may release a repeated failure. A returned
+            // proposal is reconciled independently and must not consume the estimate's retry.
+            if (existing.Status == PersonalTodoStatuses.Blocked &&
+                correlationId.StartsWith(EstimationCommitmentPrefix, StringComparison.Ordinal) &&
+                existing.BlockReason?.StartsWith("Repeated issue:", StringComparison.Ordinal) == true &&
+                existing.BlockReason.Contains("Sprint staffing review ", StringComparison.Ordinal)) return existing;
             var decisionReview = correlationId.StartsWith(EstimationCommitmentPrefix, StringComparison.Ordinal) &&
                 existing is { Status: PersonalTodoStatuses.Running, Wait: { Dependency: null } heldWait } &&
                 heldWait.Reason.StartsWith(SchedulingWait, StringComparison.Ordinal) &&
@@ -1299,8 +1309,8 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase, IPerson
         if (progressiveMode && priorCycle.Progressive is { } progress)
         {
             await PersistPlanningCycleAsync(context.Platform, operatingState, priorCycle with {
-                Progressive = progress with { ScheduledArtifactDigest = technicalArtifact!.Digest, LastPublishedSessionId = technicalSession.Id,
-                    ScheduledSprintSequence = PlanningSprintSequence(await context.Platform.Work.ListSprintsAsync(boardId, cancellationToken)) }, UpdatedAt = DateTimeOffset.UtcNow }, cancellationToken);
+                Progressive = RetirePublishedDrafts(progress with { ScheduledArtifactDigest = technicalArtifact!.Digest, LastPublishedSessionId = technicalSession.Id,
+                    ScheduledSprintSequence = PlanningSprintSequence(await context.Platform.Work.ListSprintsAsync(boardId, cancellationToken)) }), UpdatedAt = DateTimeOffset.UtcNow }, cancellationToken);
             if (questions.Count > 0) return PersonalTodoResult.Blocked(DescribePlanningBlocker(questions, currentPlanningDecisions,
                 workstreamId, handoff.RevisionDigest, roster.LeadDisplayName));
             return PersonalTodoResult.WaitingUntil(DateTimeOffset.UtcNow.Add(CoordinationReviewDelay),
@@ -1735,7 +1745,7 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase, IPerson
         return PersonalTodoResult.Completed($"Reconciled estimates and staffing, and planned {sprint.Name} with {selectedCandidates.Count} executable tickets totaling {plannedPoints} estimated points.");
     }
 
-    private static async Task<PersonalTodoResult> ReconcileSprintReadinessAsync(
+    private async Task<PersonalTodoResult> ReconcileSprintReadinessAsync(
         PersonalTodoItem item,
         AgentRuntimeContext context,
         CancellationToken cancellationToken)
@@ -1835,6 +1845,9 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase, IPerson
             preparation.CapacityDecisionRevision, project, context, cancellationToken))
             return PersonalTodoResult.WaitingUntil(DateTimeOffset.UtcNow.Add(CoordinationReviewDelay),
                 "The manager's capacity direction changed during preflight. Reassess before starting the sprint.");
+        if (!returning && cycle.AdaptivePlanning && current.Items.Any(t => t.SprintId == sprintId &&
+            (t.Delivery?.DeliveryKind == "Artifact" || t.Planning?.DeliveryKind == "Artifact")))
+            await CoordinateDocumentInputsAsync(boardId, sprintId, context, cancellationToken);
         _ = await context.Platform.Work.StartSprintExecutionAsync(start, cancellationToken);
         return PersonalTodoResult.Completed($"Started sprint {sprint.Name} after authoritative preflight passed.");
     }

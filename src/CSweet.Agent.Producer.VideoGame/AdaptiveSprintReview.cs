@@ -154,6 +154,7 @@ public sealed partial class SpecialistAgent
         StoryReviewDraft? draft = null, int factRefreshes = 0, IReadOnlyList<string>? outlineConstraints = null)
     {
         var admitting = draft is not null;
+        if (!admitting) progress = RetirePublishedDrafts(progress);
         var decisions = await context.Platform.ReadDecisionsAsync(new(WorkstreamId: cycle.WorkstreamId), token);
         if (draft is not null && progress.StoryRetries > 0 &&
             await ReconcileRecoveryDirectionAsync(cycle, handoff, draft, decisions, context, token) is { } waiting)
@@ -387,6 +388,12 @@ public sealed partial class SpecialistAgent
                     technical owner. Defer optional mechanics and polish without dropping scope. Never bypass a genuine hold.
                     On deployment-repair, prioritize a single repository declaration owner with the first browser change,
                     a successful integrated site and a packaged-site interaction check. A source-only launch cannot close this gap.
+                    Technical advice alone does not fix a failed deployment. Include the declaration and actual player
+                    interaction in the next eligible implementation handoff. Ask the technical owner to check verified
+                    build options. If no guest can run commands, consider a directly runnable, maintained browser source
+                    site within the accepted stack. Preserve source checks, locked dependencies and independent QA.
+                    A blank shell, a development-server entry point or checking in generated output is insufficient.
+                    If generation is required, identify the exact inventory or access gap for the infrastructure owner.
                     A production-sources document is a container. Resolve its pitch member before seeking another pitch decision.
                     Give a short feelSummary with actual build reference or prerequisite progress, how to try it, attributed observations
                     and remaining hypotheses. Never invent human playtests, build links or observations. Report a research-only sprint honestly.
@@ -737,8 +744,8 @@ public sealed partial class SpecialistAgent
             .ToLookup(i => i.ProposalProvenance!.ProposalItemKey);
         var stories = items.Where(i => i.Kind == "Story" && i.Status != "Cancelled" && i.ProposalProvenance != null)
             .ToLookup(i => i.ParentItemId);
-        var receipts = plans.Where(p => p.Status == "Completed" && (!cutoff.HasValue || p.UpdatedAt <= cutoff))
-            .SelectMany(p => StoryScopeIds(p).Select(id => (Story: id, Plan: p.Id))).ToLookup(p => p.Story);
+        var receipts = AcceptedIncrements(plans, cutoff)
+            .SelectMany(p => StoryScopeIds(p.Scope).Select(id => (Story: id, Plan: p.Receipt.Id))).ToLookup(p => p.Story);
         return sources.Select(source =>
         {
             var owners = source.ProposalKeys.Distinct().Select(key => epics[key].SingleOrDefault()).ToArray();

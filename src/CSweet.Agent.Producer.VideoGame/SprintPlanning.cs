@@ -186,9 +186,54 @@ public sealed partial class SpecialistAgent
         return recorded;
     }
 
+    // Authority stays with the incumbent even if their installation cannot run an execution stage.
+    internal static bool IsReportingAuthority(AgentTeamContext roster, string? manager, string role) =>
+        role is VideoGameRoleKeys.GameDirector or "manager" && Guid.TryParse(manager, out var incumbent) &&
+        roster.Members.Any(m => Guid.TryParse(m.EmployeeId, out var employee) && employee == incumbent &&
+            m.DeclaredRoleKeys.Contains("manager") && m.DeclaredRoleKeys.Contains(role));
+
+    private async Task ReconcileReturnedSprintRolesAsync(Guid project, Guid board, Guid team,
+        AgentTeamContext roster, AgentRuntimeContext context, CancellationToken token)
+    {
+        if (roster.HasMore || !Guid.TryParse(context.Identity?.EmployeeId, out var producer) ||
+            !Guid.TryParse(context.Identity?.ManagerEmployeeId, out var manager)) return;
+        var stopped = (await context.Platform.PersonalTodo.ListAsync(token)).Boards.SelectMany(b => b.Items)
+            .Where(c => c.Status == PersonalTodoStatuses.Blocked && c.ArchivedAt is null &&
+                c.WorkContext?.BoardId == board && c.WorkContext.TeamId == team && c.WorkContext.WorkstreamId == project &&
+                c.CorrelationId?.StartsWith(EstimationCommitmentPrefix, StringComparison.Ordinal) == true).ToArray();
+        if (stopped.Length == 0) return;
+        var history = await context.Platform.ReadResourceChangeContextAsync(token);
+        var returned = StaffingReviews.Latest(history.Requests, producer, manager, team, project);
+        if (returned is not { Status: "RevisionRequested" } || !returned.Evidence.Any(e => e.Kind == "scope-capability-gap") ||
+            returned.Deltas.Any(d => d.ChangeKind != "Add") ||
+            !returned.Deltas.Any(d => IsReportingAuthority(roster, manager.ToString(), d.Role.RoleKey))) return;
+        var sprints = await context.Platform.Work.ListSprintsAsync(board, token);
+        if (sprints.Any(s => s.Status is "Active" or "Paused" or "AwaitingAcceptance") ||
+            PlannedSprint(sprints) is not { } sprint || sprint.CapacityPoints > 0 ||
+            !stopped.Any(c => c.CorrelationId == SprintEstimationCorrelation(board, c.WorkContext!.SourceFingerprint!, PlanningSprintSequence(sprints)) &&
+                c.BlockReason?.Contains(returned.Id.ToString("D"), StringComparison.OrdinalIgnoreCase) == true)) return;
+
+        // Reconstruct the original scope including approaching backlog work. Never retry the stopped
+        // estimate here. Only a fresh review can authorize the resulting proposal or a retry.
+        var detail = await context.Platform.Work.ReadBoardAsync(board, token);
+        var items = detail.Items.Where(t => (t.SprintId is null || t.SprintId == sprint.Id) &&
+            t.ExecutionMode == WorkItemExecutionModes.Executable && t.Status is not ("Done" or "Completed" or "Cancelled") &&
+            !string.IsNullOrWhiteSpace(t.Identifier)).ToArray();
+        // Legacy proposals only retained the generated ticket identifier at the start of each
+        // purpose entry. It narrows the search. Current board delegations establish the actual gap.
+        var gaps = items.SelectMany(t => MissingDelegations(t).Where(r => returned.Deltas.Any(d =>
+                d.Role.RoleKey == r.RequiredRoleKey && d.Role.Purpose.Split('\n').Any(line =>
+                    line.StartsWith(t.Identifier + " ", StringComparison.Ordinal))))
+            .Select(r => new SprintGap(t.Id, SprintTicketEvidence(t, r, SprintAuthorRole(t))))).ToArray();
+        if (!gaps.Any(g => items.Any(t => t.Id == g.TicketId && t.SprintId == sprint.Id)) ||
+            returned.Deltas.Any(d => !gaps.Any(g => g.Requirement.RequiredRoleKey == d.Role.RoleKey))) return;
+        var scope = items.Where(t => gaps.Any(g => g.TicketId == t.Id)).ToDictionary(t => t.Id);
+        _ = await WaitForSprintStaffingAsync(project, board, team, sprint, roster, scope, gaps, context, token, returned.Id);
+    }
+
     private async Task<PersonalTodoResult> WaitForSprintStaffingAsync(Guid project, Guid board, Guid team,
         WorkSprint? sprint, AgentTeamContext roster, IReadOnlyDictionary<Guid, WorkItem> draft, IReadOnlyList<SprintGap> gaps,
-        AgentRuntimeContext context, CancellationToken token)
+        AgentRuntimeContext context, CancellationToken token, Guid? expectedReturn = null)
     {
         var vacancies = gaps.Where(gap => gap.Requirement.RequiredRoleKey != "manager" && draft.ContainsKey(gap.TicketId))
             .DistinctBy(g => (g.TicketId, g.Requirement.StageKey))
@@ -218,7 +263,7 @@ public sealed partial class SpecialistAgent
             var scheduled = proposedRoles.Any(r => r.RoleKey == "game-quality-assurance" && HasQualitySchedule(r.Timing));
             var facts = new { mixed, scheduled, returned.Id, returned.DecisionComment, previous = returned.Deltas, proposedRoles, scope, evidence,
                 recordedQualityDelegations = qualityTickets, assessedAlternatives = coverageAlternatives, roster.Members };
-            var key = AgentOperatingStateKey.Create("producer-sprint-staffing-answer.v5", facts);
+            var key = AgentOperatingStateKey.Create("producer-sprint-staffing-answer.v6", facts);
             var answer = await PitchProtocol.CachedAsync(key, context, async () =>
             {
                 var provider = Settings.GetGuid("llmProviderId") ?? throw new InvalidOperationException("Configure the Producer staffing provider.");
@@ -235,6 +280,8 @@ public sealed partial class SpecialistAgent
                         Recorded quality delegations are persisted ticket requirements. Naming the person occurs after a hire.
                         Build-validation and regression-testing are existing Video Game QA specialization keys. Evaluate the written alternatives supplied.
                         Assess the revised proposedRoles including their actual timing and specializations. The previous deltas are historical.
+                        Decisions stay with the existing reporting manager. A missing execution callback does not authorize a substitute.
+                        Revising specialist coverage neither records the manager's decision nor releases a stopped estimate.
                         An assigned quality stage requires its declared role even for a small workload. Build or merge skills alone cannot satisfy that assignment.
                         Distinguish the need to assign coverage before dispatch from when verification begins. Do not assume permanent or full-time workload.
                         The code verifier tests a build. An evidence check on a submitted record does not transfer authorship,
@@ -256,7 +303,8 @@ public sealed partial class SpecialistAgent
             if (answer.CanSupportRequest == false) unresolved = answer.Rationale;
             return answer with { Alternatives = coverageAlternatives.Concat(answer.Alternatives).Distinct().ToArray() };
         }
-        var review = await ProposeCoverageAsync(project, board, roster, vacancies.Values.ToArray(), context, token, sprintScope: scope, answerReview: AnswerReview);
+        var review = await ProposeCoverageAsync(project, board, roster, vacancies.Values.ToArray(), context, token,
+            sprintScope: scope, answerReview: AnswerReview, expectedReturn: expectedReturn);
         if (unresolved is not null) return PersonalTodoResult.Blocked($"Sprint staffing review {review!.Id:D} remains unresolved. {unresolved}");
         var details = string.Join(" ", vacancies.Values.Concat(gaps.Select(g => g.Requirement)
             .Where(r => r.RequiredRoleKey == "manager")).Select(gap => gap.Rationale).Distinct());

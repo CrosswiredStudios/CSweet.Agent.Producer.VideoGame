@@ -1,4 +1,6 @@
-# Producer 6.47.0
+# Producer 6.47.1
+
+[Version 6.47.1](releases/6.47.1.md) · Producer keeps decisions with the reporting manager and can revise specialist coverage on a returned staffing proposal while the estimate remains on hold.
 
 [Version 6.47.0](releases/6.47.0.md) · Producer checks original pitch decisions and listens for `com.csweet.pipeline.changed.v1` to recheck managed projects. A failed integrated build goes to technical planning. A successful development site still needs independent gameplay evidence before nomination.
 
@@ -352,7 +354,7 @@ project/manifest version, runtime identity comes from build metadata, and releas
 the published executable before packing. If a hire reports a different approved version, update
 through Installed Agents and open a fresh hiring review; an old retry retains its reviewed package.
 
-Built with `CSweet.Agent.SDK` 5.71.0 and `CSweet.WorkManagement.Contracts` 5.30.0, plus the bundled video-game extension source.
+Built with `CSweet.Agent.SDK` 5.72.0 and `CSweet.WorkManagement.Contracts` 5.31.0, plus the bundled video-game extension source.
 
 
 ## Extension ownership and isolated builds

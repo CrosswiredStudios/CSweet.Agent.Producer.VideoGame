@@ -17,7 +17,8 @@ public sealed partial class ProgressivePlanningTests
     [InlineData(false, true, false, false)]
     [InlineData(false, true, true, false)]
     [InlineData(false, true, false, true)]
-    public async Task Accepted_increment_recovers_planning_and_starts_successor_once_across_restart_and_duplicate_wakes(bool pendingAuthority, bool documentOnly, bool verify, bool availabilityChanges, bool independent = false)
+    [InlineData(false, true, false, false, false, true)]
+    public async Task Accepted_increment_recovers_planning_and_starts_successor_once_across_restart_and_duplicate_wakes(bool pendingAuthority, bool documentOnly, bool verify, bool availabilityChanges, bool independent = false, bool corrected = false)
     {
         var f = new Fixture(independent: independent);
         var initial = await f.Advance(null); f.CompleteRefinement();
@@ -78,7 +79,31 @@ public sealed partial class ProgressivePlanningTests
         {
             Assert.NotNull((await f.Advance(progress)).Waiting);
             Assert.Single(f.Starts);
-            f.Plans[0] = plan with { Status = "Completed" };
+            if (!corrected) f.Plans[0] = plan with { Status = "Completed" };
+            else
+            {
+                var accepted = validating with { Id = Guid.NewGuid(), Status = "Completed", EpicItemIds = [],
+                    Scopes = [validating.Scopes.Last()], Executions = [release with { Id = Guid.NewGuid(),
+                        Status = "Completed", Candidate = new("new", 1, [], []) }] };
+                var correction = new WorkDeliveryCorrection(Guid.NewGuid(), release.Id, "old", b, validating.ManagerOrganizationUserId,
+                    "Completed", 2, [Guid.NewGuid()], FollowUpPlanId: accepted.Id);
+                var prior = validating with { Status = "Cancelled", Corrections = [correction],
+                    Findings = [new(correction.FindingIds.Single(), release.Id, "old", "Reconcile sections", "Resolved", [], "New release")],
+                    Executions = [validating.Executions.First(), release with {
+                        Status = "Superseded", Candidate = new("old", 1, [], []) }] };
+                f.Plans[0] = prior;
+                await Discover();
+                Assert.Equal(0, requeues);
+                f.Plans.Add(accepted);
+                var receipt = Assert.Single(SpecialistAgent.AcceptedIncrements(f.Plans), p => p.Scope.Id == prior.Id);
+                Assert.Equal(accepted.Id, receipt.Receipt.Id);
+                foreach (var invalid in new[] {
+                    prior with { Corrections = [correction with { Status = "Assigned" }] },
+                    prior with { Corrections = [correction with { CandidateDigest = "wrong" }] },
+                    prior with { Findings = [prior.Findings.Single() with { Status = "Open" }] },
+                    prior with { WorkstreamId = Guid.NewGuid() } })
+                    Assert.DoesNotContain(SpecialistAgent.AcceptedIncrements([invalid, accepted]), p => p.Scope.Id == invalid.Id);
+            }
         }
         await Discover(); await Discover(); Assert.Equal(1, requeues);
         // Another crash cannot reset its budget just because the same acceptance event replays.

@@ -46,9 +46,10 @@ public sealed partial class SpecialistAgent
                 items.Any(item => item.ParentItemId == story.Id && item.ExecutionMode == WorkItemExecutionModes.Executable && item.Status is not ("Done" or "Completed"))))
             return new(null);
         var epics = stories.Select(item => item.ParentItemId!.Value).ToHashSet();
-        var plans = (await context.Platform.Work.ReadDeliveryPlansAsync(new(project), ct))
-            .Where(plan => (plan.Status == "Completed" || HierarchicalProjectDelivery.IsValidatingRelease(plan, board)) &&
-                plan.EpicItemIds.Any(epics.Contains)).ToArray();
+        var history = await ReadProjectDeliveryHistoryAsync(project, context, ct);
+        var plans = AcceptedIncrements(history).Select(p => p.Scope)
+            .Concat(history.Where(p => HierarchicalProjectDelivery.IsValidatingRelease(p, board)))
+            .Where(p => p.EpicItemIds.Any(epics.Contains)).DistinctBy(p => p.Id).ToArray();
         if (cycle.AdaptivePlanning ? !stories.All(s => plans.SelectMany(StoryScopeIds).Contains(s.Id)) : !epics.IsSubsetOf(plans.SelectMany(plan => plan.EpicItemIds).ToHashSet())) return new(null);
         return new(ProducerPolicyFingerprint.Digest(JsonSerializer.Serialize(new {
             policy = "progressive-continuation-v1", progress.ScopeKey, progress.OutlineDigest,

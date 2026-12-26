@@ -40,6 +40,25 @@ public sealed partial class SpecialistAgent
         public IReadOnlyList<string>? ReviewedAuthorityQuestions { get; init; }
         public IReadOnlyList<PlanningFollowUp>? PlanningFollowUps { get; init; }
     }
+    // An older draft can survive when a separate refinement publishes the same Story.
+    // Keep the original sessions for audit. Retire only provisional pointers covered by
+    // the published proposal, never an in-flight revision or the acceptance record.
+    internal static ProgressivePlanningProgress RetirePublishedDrafts(ProgressivePlanningProgress progress)
+    {
+        if (progress.LastPublishedSessionId is null || progress.PendingStoryKey is not null ||
+            progress.RefinementSessionId != progress.LastPublishedSessionId ||
+            string.IsNullOrWhiteSpace(progress.ScheduledArtifactDigest)) return progress;
+        bool Published(string key) => progress.DetailedStoryKeys.Contains(key, StringComparer.Ordinal) &&
+            progress.AcceptedBases.ContainsKey(key);
+        if (progress.DraftStoryKey is { } story && Published(story))
+            progress = progress with { DraftStoryKey = null, DraftSessionId = null, DraftBasis = null, DraftDirection = null,
+                PreviousReview = null };
+        if (progress.AdditionalDrafts.Keys.Any(Published))
+            progress = progress with { AdditionalDrafts = progress.AdditionalDrafts.Where(x => !Published(x.Key))
+                .ToDictionary(x => x.Key, x => x.Value, StringComparer.Ordinal) };
+        return progress;
+    }
+
     private sealed record ProgressiveScopePlan(IReadOnlyList<GameProposedWorkItemV1> DeliveryItems,
         IReadOnlyList<string> FeasibilityFindings, IReadOnlyList<string> TechnicalConstraints, IReadOnlyList<string> OpenFeasibilityDecisions)
     {
@@ -191,10 +210,10 @@ public sealed partial class SpecialistAgent
         if (adaptive)
         {
             var stories = ProgressivePublishedItems(items, detailed.ToHashSet());
-            var acceptedStories = plans.Where(p => p.Status == "Completed").SelectMany(StoryScopeIds).ToHashSet();
+            var acceptedStories = AcceptedIncrements(plans).SelectMany(p => StoryScopeIds(p.Scope)).ToHashSet();
             return detailed.All(key => stories.TryGetValue(key, out var story) && story.Kind == "Story" && acceptedStories.Contains(story.Id));
         }
-        var accepted = plans.Where(plan => plan.Status == "Completed").SelectMany(plan => plan.EpicItemIds).ToHashSet();
+        var accepted = AcceptedIncrements(plans).SelectMany(p => p.Scope.EpicItemIds).ToHashSet();
         var publishedItems = ProgressivePublishedItems(items, outline.Select(item => item.ProposalKey).ToHashSet(StringComparer.Ordinal));
         return detailed.All(key => outline.SingleOrDefault(story => story.ProposalKey == key)?.ParentProposalKey is { } epic &&
             publishedItems.TryGetValue(epic, out var published) && accepted.Contains(published.Id));
@@ -221,7 +240,7 @@ public sealed partial class SpecialistAgent
                 !published.TryGetValue(parent, out var epic) || !published.TryGetValue(prior, out var container)) return false;
             var covered = plans.Where(p => p.EpicItemIds.Contains(epic.Id) &&
                 (!adaptive || StoryScopeIds(p).Contains(container.Id))).ToArray();
-            if (covered.Any(p => p.Status == "Completed")) continue;
+            if (AcceptedIncrements(plans).Any(p => covered.Contains(p.Scope))) continue;
             if (!covered.Any(pending.Contains)) return false;
             held.Add(prior);
             held.Add(parent);
@@ -305,6 +324,7 @@ public sealed partial class SpecialistAgent
                 outline = original;
                 evidence = priorEvidence with { Phase = "Outline", DetailedStoryKeys = [] };
             }
+            progress = RetirePublishedDrafts(progress);
             AgentCoordinationSession? currentSession = null;
             AgentCoordinationArtifact? currentArtifact = null;
             GameTechnicalDeliveryProposalV1 current = outline;
