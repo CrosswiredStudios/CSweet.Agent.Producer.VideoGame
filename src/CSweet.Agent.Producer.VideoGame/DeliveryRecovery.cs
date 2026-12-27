@@ -54,7 +54,8 @@ public sealed partial class SpecialistAgent
                 if (stoppedStage.HasValue && await ReconcileReviewAsync(board, execution, item, stage, context, token)) return true;
                 var request = IntegrationRecovery.Repair(board.Id, execution.Id, item, stage)
                     ?? VerificationRecovery.Repair(board.Id, execution.Id, stage)
-                    ?? BrowserRecordRecovery.Repair(board.Id, execution.Id, item, stage);
+                    ?? BrowserRecordRecovery.Repair(board.Id, execution.Id, item, stage)
+                    ?? VerificationRecovery.RepairValidation(board.Id, execution.Id, item, stage);
                 if (verificationOnly && request is null) continue;
                 request ??= ReviewProofRepair(board.Id, execution.Id, stage) ?? CheckpointRepair(board.Id, execution.Id, stage) ?? CorrectableDeliveryRetry(board.Id, execution.Id, stage);
                 if (request is null && stage.LatestOutcome?.Diagnostics?.Contains(TicketConversations.Discussion.Waiting) == true)

@@ -35,7 +35,7 @@ internal static class BrowserRecordRecovery
     }
 
     // Older agents returned only a fixed validation envelope. Never pass a command or prose from it to a worker.
-    private static bool LegacyMismatch(WorkExecutionOutcomeV1 outcome)
+    internal static bool LegacyMismatch(WorkExecutionOutcomeV1 outcome)
     {
         const string failure = " exited 1: OBSERVATION RECORD CHECK FAILED: - Observed run must be the ";
         if (!VerificationRecovery.LegacyValidation(outcome, out var detail)) return false;
