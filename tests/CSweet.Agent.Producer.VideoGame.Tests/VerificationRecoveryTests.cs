@@ -32,6 +32,21 @@ public sealed class VerificationRecoveryTests
         Assert.Null(Repair(stage with { PrincipalKind = "Human" }));
         Assert.Null(Repair(stage with { Id = Guid.NewGuid() }));
         Assert.Null(Repair(stage with { LatestOutcome = outcome with { Evidence = [] } }));
+        var legacy = outcome with {
+            Diagnostics = ["development.validation_failed.exhausted"],
+            Summary = "The check still fails after a directed repair. ### Technical details    - [application-validation-failed] browser submission exited -1: Bind proof.md to exactly one browser output. Retain its binding to docs."
+        };
+        var stopped = stage with { AttemptCount = 2, LatestOutcome = legacy };
+        var upgrade = Assert.IsType<RetryWorkStageExecutionRequest>(Repair(stopped));
+        Assert.NotEqual(request.IdempotencyKey, upgrade.IdempotencyKey);
+        Assert.Equal(upgrade.IdempotencyKey, Repair(stopped)!.IdempotencyKey);
+        Assert.DoesNotContain("proof.md", upgrade.Reason);
+        Assert.Null(Repair(stopped with { MaximumAttempts = 2 }));
+        Assert.Null(Repair(stopped with { AttemptCount = 3, MaximumAttempts = 5 }));
+        Assert.Null(Repair(stopped with { AssignmentRevision = 9 }));
+        Assert.Null(Repair(stopped with { LatestOutcome = legacy with { Summary = legacy.Summary.Replace("browser submission", "npm test") } }));
+        Assert.Null(Repair(stopped with { LatestOutcome = legacy with { Output = JsonSerializer.SerializeToElement(new {
+            assignmentRevision = 8, checkpoint = digest, sourceFingerprint = new string('c', 64), browserOutputResolution = 1 }) } }));
         foreach (var diagnostic in new[] { "development.validation_failed.exhausted", WorkExecutionDiagnostics.DecisionRequired,
                      "application-validation-failed", "missing-runtime", "internet-permission-denied" })
             Assert.Null(Repair(stage with { LatestOutcome = outcome with { Diagnostics = [diagnostic] } }));

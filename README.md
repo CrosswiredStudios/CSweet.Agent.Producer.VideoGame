@@ -1,6 +1,6 @@
-# Producer 6.48.0
+# Producer 6.48.1
 
-[Version 6.48.0](releases/6.48.0.md) · Producer can return failed checks to the assigned developer once, including eligible tickets already blocked before the update.
+[Version 6.48.1](releases/6.48.1.md) · Producer can return failed checks to the assigned developer once, including eligible tickets already blocked before the update.
 
 [Version 6.47.0](releases/6.47.0.md) · Producer checks original pitch decisions and listens for `com.csweet.pipeline.changed.v1` to recheck managed projects. A failed integrated build goes to technical planning. A successful development site still needs independent gameplay evidence before nomination.
 

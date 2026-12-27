@@ -45,6 +45,17 @@ internal static class VerificationRecovery
             result.StageExecutionId != stage.Id || result.AttemptId == Guid.Empty ||
             result.Output.ValueKind != JsonValueKind.Object) return null;
 
+        // The older browser verifier did not resolve declared output identities. Only
+        // revisit that generation once, with a retained checkpoint and budget left.
+        if (stage.AttemptCount == 2 && result.Diagnostics is ["development.validation_failed.exhausted"] &&
+            !result.Output.TryGetProperty("browserOutputResolution", out _) &&
+            Checkpoint(stage, result) is { } checkpoint && LegacyBrowserSubmission(result.Summary))
+            return new(board, run, stage.Id, $"producer-browser-output-recheck:{stage.Id:N}:{stage.AssignmentRevision}",
+                $"Repair failed validation from checkpoint {checkpoint}\nRecheck declared browser output IDs. " +
+                "Inspect the retained feature and pipeline declarations. Use the physical build directory for the SDK capture. " +
+                "Keep all acceptance checks, technical review and independent QA.")
+                { ExpectedAssignmentRevision = stage.AssignmentRevision };
+
         string retained;
         if (result.Diagnostics is ["development.validation_failed"] && Checkpoint(stage, result) is { } saved)
             retained = saved;
@@ -59,6 +70,18 @@ internal static class VerificationRecovery
             "Resume the saved work. Inspect the failed check and its inputs, identify the cause and make a focused correction. " +
             "Keep all acceptance criteria and required checks. Reverify before submitting for technical review and independent QA.")
             { ExpectedAssignmentRevision = stage.AssignmentRevision };
+    }
+
+    private static bool LegacyBrowserSubmission(string summary)
+    {
+        // Only this agent-owned verifier envelope, never a project command's output.
+        const string prefix = "The check still fails after a directed repair. ### Technical details";
+        const string check = "- [application-validation-failed] browser submission exited -1: Bind ";
+        if (!summary.StartsWith(prefix, StringComparison.Ordinal)) return false;
+        var detail = summary.AsSpan(prefix.Length).TrimStart();
+        return detail.StartsWith(check, StringComparison.Ordinal) &&
+            detail.Contains(" to exactly one browser output.", StringComparison.Ordinal) &&
+            !detail[check.Length..].Contains(" - [", StringComparison.Ordinal);
     }
 
     private static bool IsFailedCheck(string detail)
