@@ -476,7 +476,7 @@ public sealed partial class SpecialistAgent
                         var next = currentSprints.Where(s => s.Status == "Planned" && (s.Sequence ?? sequence) >= sequence)
                             .OrderBy(s => s.Sequence).FirstOrDefault();
                         next ??= await context.Platform.Work.CreateSprintAsync(new(parent.BoardId, $"Production Sprint {sequence}",
-                            "Estimate and review the next playable increment.", running.EndsAt, running.EndsAt?.AddDays(14),
+                            "Estimate and review the next playable increment.", null, null,
                             $"producer-draft-sprint:{parent.BoardId:N}:{sequence}") { Sequence = sequence }, ct);
                         var latestDraft = await context.Platform.Work.ReadItemAsync(new(parent.BoardId, draft.Id), ct);
                         if (!latestDraft.SprintId.HasValue)

@@ -1,4 +1,6 @@
-# Producer 6.48.1
+# Producer 6.48.2
+
+[Version 6.48.2](releases/6.48.2.md) · New sprints use readable goals and leave dates open for evidence-based forecasts.
 
 [Version 6.48.1](releases/6.48.1.md) · Producer can return failed checks to the assigned developer once, including eligible tickets already blocked before the update.
 

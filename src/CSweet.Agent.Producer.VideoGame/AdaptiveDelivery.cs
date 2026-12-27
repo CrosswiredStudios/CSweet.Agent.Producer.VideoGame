@@ -39,15 +39,15 @@ public sealed partial class SpecialistAgent
             "Verify playable increments against acceptance criteria and protect release quality.")
     ];
 
-    internal static async Task EnsureDraftSprintAsync(Guid boardId, string digest, AgentRuntimeContext context, CancellationToken token)
+    internal static async Task EnsureDraftSprintAsync(Guid boardId, string projectName, AgentRuntimeContext context, CancellationToken token)
     {
         var sprints = await context.Platform.Work.ListSprintsAsync(boardId, token);
         if (sprints.Any(x => x.Status is "Planned" or "Active")) return;
         var sequence = sprints.Select(x => x.Sequence ?? 0).DefaultIfEmpty().Max() + 1;
         await context.Platform.Work.CreateSprintAsync(new CreateWorkSprintRequest(boardId,
             $"Production Sprint {sequence}",
-            $"Draft against accepted scope {digest}. Scope remains provisional until specialist estimates and readiness checks are recorded.",
-            DateTimeOffset.UtcNow.Date, DateTimeOffset.UtcNow.Date.AddDays(14),
+            $"Deliver the next increment for {projectName}.",
+            null, null,
             $"producer-draft-sprint:{boardId:N}:{sequence}") { Sequence = sequence }, token);
     }
 

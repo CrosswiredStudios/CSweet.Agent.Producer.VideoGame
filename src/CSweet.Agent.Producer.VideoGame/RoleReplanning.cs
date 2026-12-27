@@ -260,7 +260,7 @@ public sealed partial class SpecialistAgent
         // The original sprint and its attempts remain in history. All writes use current revisions and stable keys.
         var target = await context.Platform.Work.CreateSprintAsync(new CreateWorkSprintRequest(boardId,
             $"Production Sprint {request.TargetSequence}", request.InfrastructureRecovery ? "Recover unfinished scope after infrastructure repair; refresh estimates and readiness." : request.ScopeDirection is not null ? "Owner-amended scope; estimates and readiness must be refreshed." : "Role-corrected scope; estimates and readiness must be refreshed.",
-            request.CapturedAt.Date, request.CapturedAt.Date.AddDays(14), key + ":sprint") { Sequence = request.TargetSequence }, token);
+            null, null, key + ":sprint") { Sequence = request.TargetSequence }, token);
         var currentSprints = await context.Platform.Work.ListSprintsAsync(boardId, token);
         target = currentSprints.Single(x => x.Id == target.Id);
         var source = currentSprints.Single(x => x.Id == request.SprintId);

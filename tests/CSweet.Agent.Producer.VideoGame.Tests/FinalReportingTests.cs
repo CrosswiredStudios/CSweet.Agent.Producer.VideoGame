@@ -1,11 +1,59 @@
 using System.Text.Json;
 using CSweet.Agent.SDK;
+using CSweet.Agent.Testing;
 using CSweet.WorkManagement.Contracts;
 
 namespace CSweet.Agent.Producer.VideoGame.Tests;
 
 public sealed class FinalReportingTests
 {
+    [Theory, Trait("Category", "AgentHarness")]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CheckInUsesOnlyTheRequestedBoardsCurrentForecast(bool enoughHistory)
+    {
+        var project = Guid.NewGuid();
+        var board = Guid.NewGuid();
+        var now = new DateTimeOffset(2026, 12, 26, 10, 0, 0, TimeSpan.Zero);
+        var snapshot = new ProducerMetricSnapshot(project, board, "revision", now,
+            JsonSerializer.Deserialize<WorkFlowTeamMetrics>("{}")!, [], []);
+        var state = new ProducerOperatingState { MetricSnapshots =
+            [snapshot, snapshot with { WorkstreamId = Guid.NewGuid(), BoardId = Guid.NewGuid() }] };
+        var forecast = new WorkSprintForecast(Guid.NewGuid(), "Production Sprint 2", 4, 0, null, false)
+        {
+            EarliestCompletionAt = enoughHistory ? now.AddMinutes(15) : null,
+            LatestCompletionAt = enoughHistory ? now.AddMinutes(50) : null,
+            Basis = enoughHistory ? "2 pts (n=2, 15–25 min)" : "Insufficient history."
+        };
+        var reads = 0;
+        var runtime = new AgentTestRuntime()
+            .RegisterCapability<AgentOperatingStateReadRequest, AgentOperatingStateReadResponse>(
+                PlatformCapabilities.AgentOperatingStateRead, (request, _) => Task.FromResult(
+                    new AgentOperatingStateReadResponse(new AgentOperatingStateResponse(Guid.NewGuid(), request.StateKey,
+                        "com.csweet.video-game.producer-operating-state.v1", 1, "Active", new Dictionary<string,string>(),
+                        [], "test", [], Guid.NewGuid(), JsonSerializer.SerializeToElement(state), 1, now, now))))
+            .RegisterCapability<WorkBoardReference, WorkSprintReport>(WorkSprintCapabilities.ReadReports, (request, _) =>
+            {
+                Assert.Equal(board, request.BoardId);
+                reads++;
+                return Task.FromResult(new WorkSprintReport(board, 1, 0, 0, null, [], [], forecast));
+            });
+        var checkIn = new ManagementCheckInRequest(Guid.NewGuid(), "Status", now.AddHours(-1), now,
+            [project], [], now.AddHours(1));
+        for (var i = 0; i < 2; i++)
+        {
+            var result = await new AgentTestHost(new SpecialistAgent(), runtime)
+                .ExecuteCapabilityAsync(ManagementCapabilities.CheckIn, checkIn);
+            Assert.True(result.Succeeded, result.Error);
+            var report = result.Value!.Value.Deserialize<ManagementStatusReport>(JsonSerializerOptions.Web)!;
+            var line = Assert.Single(report.InProgress);
+            Assert.Contains(forecast.Basis, line);
+            Assert.Contains(enoughHistory ? "10:50 UTC" : "No finish estimate", line);
+            Assert.Contains(line, report.Markdown);
+        }
+        Assert.Equal(2, reads);
+    }
+
     [Fact]
     public async Task FinalReportRetriesIndependentlyAcrossRestartAndNeverRestartsDelivery()
     {

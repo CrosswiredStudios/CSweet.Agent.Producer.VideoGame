@@ -68,7 +68,7 @@ internal sealed class BrickstormFixture
             .RegisterCapability<AgentOperatingStateWriteRequest, AgentOperatingStateResponse>(PlatformCapabilities.AgentOperatingStateWrite, (r, _) => Task.FromResult(Save(r)))
             .RegisterCapability<WorkBoardReference, IReadOnlyList<WorkSprint>>(WorkSprintCapabilities.Read, (_, _) => Task.FromResult<IReadOnlyList<WorkSprint>>(Sprints))
             .RegisterCapability<CreateWorkSprintRequest, WorkSprint>(WorkSprintCapabilities.Create, (r, _) => {
-                var sprint = JsonSerializer.Deserialize<WorkSprint>("{}", web)! with { Id = Guid.NewGuid(), BoardId = r.BoardId, Name = r.Name, Status = "Planned", Sequence = r.Sequence };
+                var sprint = JsonSerializer.Deserialize<WorkSprint>("{}", web)! with { Id = Guid.NewGuid(), BoardId = r.BoardId, Name = r.Name, Goal = r.Goal!, StartsAt = r.StartsAt, EndsAt = r.EndsAt, Status = "Planned", Sequence = r.Sequence };
                 Sprints.Add(sprint); return Task.FromResult(sprint); })
             .RegisterCapability<object, ArtifactPackage>(PlatformCapabilities.ArtifactPackageRead, (_, _) => Task.FromResult(
                 new ArtifactPackage(packageId, "Planning package", "video-game.production", 1, "Accepted", [], DateTimeOffset.UtcNow) { WorkstreamId = project, TeamId = team }))

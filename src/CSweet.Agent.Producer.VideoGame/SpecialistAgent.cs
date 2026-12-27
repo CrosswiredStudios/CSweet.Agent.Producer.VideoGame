@@ -581,7 +581,34 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase, IPerson
         var state = await context.Platform.ReadOperatingStateAsync<ProducerOperatingState>(
             ProjectStateKeys.Portfolio("producer"), cancellationToken);
         var payload = state?.Payload ?? new ProducerOperatingState();
-        return AgentWorkResult.Success(BuildManagementReport(checkIn.CycleId, checkIn.RequestId, payload));
+        var report = BuildManagementReport(checkIn.CycleId, checkIn.RequestId, payload);
+        var forecasts = new List<string>();
+        foreach (var boardId in payload.MetricSnapshots
+                     .Where(x => checkIn.WorkstreamIds.Count == 0 || checkIn.WorkstreamIds.Contains(x.WorkstreamId))
+                     .Select(x => x.BoardId).Distinct())
+        {
+            try
+            {
+                var current = await context.Platform.Work.ReadSprintReportAsync(boardId, cancellationToken);
+                if (current.ActiveForecast is not { RemainingPoints: > 0 } forecast) continue;
+                var timing = forecast is { EarliestCompletionAt: { } start, LatestCompletionAt: { } end }
+                    ? $"Estimated finish {start.UtcDateTime:MMM d HH:mm} – {end.UtcDateTime:MMM d HH:mm} UTC."
+                    : "No finish estimate yet.";
+                forecasts.Add($"{forecast.SprintName} · {timing} {forecast.Basis}");
+            }
+            catch (PlatformCapabilityException e) when (e.Code is PlatformCapabilityErrorCode.Denied
+                or PlatformCapabilityErrorCode.NotFound or PlatformCapabilityErrorCode.Unavailable)
+            {
+                // Optional timing evidence must not prevent a check-in.
+            }
+        }
+        if (forecasts.Count > 0)
+            report = report with
+            {
+                InProgress = [.. report.InProgress, .. forecasts],
+                Markdown = report.Markdown + Environment.NewLine + string.Join(Environment.NewLine, forecasts.Select(x => $"- {x}"))
+            };
+        return AgentWorkResult.Success(report);
     }
 
     protected override async Task HandleManagerEventAsync(
@@ -995,7 +1022,7 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase, IPerson
         // Initial commitments may predate board creation. Carry the resolved board into
         // every downstream staffing, estimation, and sprint-readiness commitment.
         source = source with { BoardId = boardId };
-        await EnsureDraftSprintAsync(boardId, handoff.RevisionDigest, context, cancellationToken);
+        await EnsureDraftSprintAsync(boardId, workstream.Name, context, cancellationToken);
         operatingState.PlanningCycles.TryGetValue(workstreamId, out var priorCycle);
         if (priorCycle is not null && priorCycle.PlanningFingerprint != source.SourceFingerprint)
             priorCycle = new ProducerPlanningCycleState(workstreamId, boardId, teamId, source.SourceFingerprint,
@@ -1286,7 +1313,7 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase, IPerson
                 source with { WorkItemId = gap.Id, SourceFingerprint = reconciledDigest },
                 context, cancellationToken);
         }
-        await EnsureDraftSprintAsync(boardId, reconciledDigest, context, cancellationToken);
+        await EnsureDraftSprintAsync(boardId, workstream.Name, context, cancellationToken);
         await PopulateDraftScopeAsync(boardId, context, cancellationToken);
         if (currentBoard.Items.Any(x => x.ExecutionMode == WorkItemExecutionModes.Executable &&
                 x.Status is not ("Completed" or "Done" or "Cancelled") && CanPrepareWithPlanningDecisions(x, priorCycle)))
@@ -1701,8 +1728,10 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase, IPerson
         var sprint = retained ?? PlannedSprint(sprints);
         if (sprint is null)
             sprint = await context.Platform.Work.CreateSprintAsync(new CreateWorkSprintRequest(boardId,
-                $"Production Sprint {sequence}", $"Deliver reconciled planning package {planningDigest}.",
-                DateTimeOffset.UtcNow.Date, DateTimeOffset.UtcNow.Date.AddDays(14),
+                $"Production Sprint {sequence}", selectedCandidates.Count == 1
+                    ? selectedCandidates[0].Title
+                    : $"Deliver the next increment for {board.Board.Name}.",
+                null, null,
                 SprintCreationKey(boardId, planningDigest, sequence)) { Sequence = sequence }, cancellationToken);
         if ((retained is null && sprint.Status != "Planned") || sprint.Sequence is { } returnedSequence && returnedSequence != sequence)
             return PersonalTodoResult.RetryLater("Sprint creation returned a historical or conflicting sprint; no candidate scope was changed.");

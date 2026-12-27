@@ -53,6 +53,10 @@ public sealed partial class BrickstormDeliveryTests
             var result = await Start().DeliverEventAsync(WorkstreamEventNames.DecisionDecidedV1, signal, signal.EventId);
             Assert.True(result.Succeeded, result.Error);
         }
+        var sprint = Assert.Single(fixture.Sprints);
+        Assert.DoesNotContain(source.RevisionDigest, sprint.Goal);
+        Assert.Null(sprint.StartsAt);
+        Assert.Null(sprint.EndsAt);
         Assert.Equal(wakes ? PersonalTodoStatuses.Ready : PersonalTodoStatuses.Blocked, queue.Card.Status);
         if (!wakes)
         {

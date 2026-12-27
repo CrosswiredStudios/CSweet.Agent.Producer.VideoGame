@@ -151,7 +151,11 @@ public sealed partial class ProgressivePlanningTests
             [new(ready, "Ready", "ToDo", 0, "None", null)], f.Items)));
         f.Runtime.RegisterCapability<WorkBoardReference, IReadOnlyList<WorkSprint>>(WorkSprintCapabilities.Read, (_, _) => Task.FromResult<IReadOnlyList<WorkSprint>>(sprints));
         f.Runtime.RegisterCapability<CreateWorkSprintRequest, WorkSprint>(WorkSprintCapabilities.Create, (r, _) => {
-            Assert.Equal(2, r.Sequence); var created = sprint1 with { Id = Guid.NewGuid(), Name = r.Name, Status = "Planned", Sequence = 2 };
+            Assert.Equal(2, r.Sequence);
+            Assert.Null(r.StartsAt);
+            Assert.Null(r.EndsAt);
+            Assert.DoesNotContain("reconciled", r.Goal!);
+            var created = sprint1 with { Id = Guid.NewGuid(), Name = r.Name, Goal = r.Goal!, Status = "Planned", Sequence = 2 };
             sprints.Add(created); return Task.FromResult(created); });
         f.Runtime.RegisterCapability<TeamRosterV2Request, TeamRosterV2Response>(PlatformCapabilities.TeamRosterReadV2, (_, _) => Task.FromResult(new TeamRosterV2Response(roster, f.Cycle.WorkstreamId)));
         f.Runtime.RegisterCapability<ReadWorkstreamRequest, WorkstreamDetail>(PlatformCapabilities.WorkstreamRead, (_, _) => Task.FromResult(JsonSerializer.Deserialize<WorkstreamDetail>("{}")! with {
@@ -223,7 +227,7 @@ public sealed partial class ProgressivePlanningTests
             if (availabilityChanges)
                 Update(candidate.Id, t => t with { PlanningRevision = t.PlanningRevision + 1 });
         }
-        await SpecialistAgent.EnsureDraftSprintAsync(board.Id, "reconciled", f.Runtime.CreateContext(), default);
+        if (!independent) await SpecialistAgent.EnsureDraftSprintAsync(board.Id, "Orbit", f.Runtime.CreateContext(), default);
         var estimate = root with { CorrelationId = SpecialistAgent.SprintEstimationCorrelation(board.Id, "reconciled", 2),
             WorkContext = new(f.Cycle.WorkstreamId, f.Cycle.TeamId, board.Id, SourceFingerprint: "reconciled") };
         if (documentOnly && verify)

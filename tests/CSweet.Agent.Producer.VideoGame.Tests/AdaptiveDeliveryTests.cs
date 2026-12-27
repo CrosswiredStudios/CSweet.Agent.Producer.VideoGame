@@ -125,12 +125,14 @@ public sealed class AdaptiveDeliveryTests
                     return Task.FromResult(sprint);
                 });
         var context = runtime.CreateContext();
-        await SpecialistAgent.EnsureDraftSprintAsync(boardId, "accepted-brief", context, CancellationToken.None);
-        await SpecialistAgent.EnsureDraftSprintAsync(boardId, "accepted-brief", context, CancellationToken.None);
+        await SpecialistAgent.EnsureDraftSprintAsync(boardId, "Orbit", context, CancellationToken.None);
+        await SpecialistAgent.EnsureDraftSprintAsync(boardId, "Orbit", context, CancellationToken.None);
         var draft = Assert.Single(sprints);
         Assert.Equal("Planned", draft.Status);
         Assert.Null(draft.CapacityPoints);
-        Assert.Contains("provisional", draft.Goal);
+        Assert.Equal("Deliver the next increment for Orbit.", draft.Goal);
+        Assert.Null(draft.StartsAt);
+        Assert.Null(draft.EndsAt);
     }
 
     [Fact]
