@@ -1,6 +1,6 @@
-# Producer 6.48.4
+# Producer 6.48.5
 
-[Version 6.48.4](releases/6.48.4.md) Share planning decisions once and reuse unchanged document sections. Resume a previously oversized handoff against its retained scope and reconcile returned corrective proposals before scheduling.
+[Version 6.48.5](releases/6.48.5.md) Share planning decisions once and reuse unchanged document sections. Resume a previously oversized handoff against its retained scope and reconcile returned corrective proposals before scheduling.
 
 [Version 6.48.1](releases/6.48.1.md) · Producer can return failed checks to the assigned developer once, including eligible tickets already blocked before the update.
 

@@ -125,6 +125,49 @@ public sealed partial class SpecialistAgent
     internal static string SprintEstimationCorrelation(Guid board, string digest, int sequence) =>
         $"{EstimationCommitmentPrefix}{board:N}:{digest}:{sequence}:sprint-v5";
 
+    private const string ScopedEstimatePrefix = EstimationCommitmentPrefix + "scope:";
+    private static string EstimateFamily(string basis, IReadOnlyList<WorkItem> items) =>
+        ScopedEstimatePrefix + ProducerPolicyFingerprint.Digest(basis + ":" + string.Join(",",items.Select(t=>t.Id).Order())) + ":";
+
+    internal static string LegacyEstimate(string basis, IReadOnlyList<WorkItem> items) =>
+        EstimationCommitmentPrefix + ProducerPolicyFingerprint.Digest(basis + ":" + RefinementRecovery.CandidateKey(items));
+
+    private static bool IsScopedEstimate(PersonalTodoItem item) =>
+        item.WorkContext is { WorkItemId: null, DecisionId: null, BoardId: not null, SourceFingerprint: not null } &&
+        item.CorrelationId is { } key && (key.StartsWith(ScopedEstimatePrefix, StringComparison.Ordinal) ||
+            key.StartsWith(EstimationCommitmentPrefix, StringComparison.Ordinal) && key.Length == EstimationCommitmentPrefix.Length + 64 &&
+            key[EstimationCommitmentPrefix.Length..].All(Uri.IsHexDigit));
+
+    private static bool EstimateAlreadyCommitted(PersonalTodoItem item, IReadOnlyList<WorkSprint> sprints, IReadOnlyList<WorkItem> items)
+    {
+        foreach (var sprint in sprints.Where(s => s.BoardId == item.WorkContext!.BoardId && s.Sequence.HasValue &&
+                     s.Status is "Active" or "AwaitingAcceptance" or "Completed"))
+        {
+            var scope = items.Where(t=>t.SprintId == sprint.Id && t.ExecutionMode == WorkItemExecutionModes.Executable).ToArray();
+            if (scope.Length == 0 || scope.Any(t => t.EstimatePoints is not > 0 ||
+                t.EstimateProvenance?.PlanningRevision != t.PlanningRevision)) continue;
+            var basis = SprintEstimationCorrelation(sprint.BoardId, item.WorkContext!.SourceFingerprint!, sprint.Sequence!.Value);
+            if (item.CorrelationId == LegacyEstimate(basis,scope) ||
+                item.CorrelationId!.StartsWith(EstimateFamily(basis,scope),StringComparison.Ordinal)) return true;
+        }
+        return false;
+    }
+
+    private static async Task WakeCommittedEstimatesAsync(Guid board, IReadOnlyList<WorkSprint> sprints,
+        AgentRuntimeContext context, CancellationToken ct)
+    {
+        var directory = await context.Platform.PersonalTodo.ListAsync(ct);
+        var waiting = directory.Boards.SelectMany(b=>b.Items).Where(t => t.ArchivedAt == null &&
+            t.OwnerOrganizationUserId == directory.CurrentOrganizationUserId && t.Status == PersonalTodoStatuses.Running &&
+            t.WorkContext?.BoardId == board && IsScopedEstimate(t) &&
+            t.Wait is { Dependency: null, WaitingOnOrganizationUserId: null }).ToArray();
+        if (waiting.Length == 0) return;
+        var current = await context.Platform.Work.ReadBoardAsync(board,ct);
+        foreach (var card in waiting.Where(t=>EstimateAlreadyCommitted(t,sprints,current.Items)))
+            await context.Platform.PersonalTodo.RequeueAsync(new(card.Id,card.Revision,
+                BoundedMutationKey($"estimate-committed:{card.Id:N}:{card.Revision}")) { ReconcileOnly = true },ct);
+    }
+
     internal static IReadOnlyList<WorkItem> PendingSprintCandidates(IReadOnlyList<WorkItem> items, IReadOnlyList<WorkSprint> sprints,
         IReadOnlySet<Guid>? authorizedCorrections = null)
     {

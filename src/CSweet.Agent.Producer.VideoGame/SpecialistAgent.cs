@@ -454,6 +454,8 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase, IPerson
                 risks.AddRange(BuildMetricRisks(workstream.Name, metrics));
 
                 var sprints = await context.Platform.Work.ListSprintsAsync(board.Id, planningToken);
+                if (sprints.Any(s => s.Status == "Active" && s.Sequence.HasValue))
+                    await WakeCommittedEstimatesAsync(board.Id, sprints, context, planningToken);
                 if (sprints.FirstOrDefault(x => x.Status == "Active") is { } active &&
                     accepted?.Payload.PlanningCycles.TryGetValue(workstream.Id, out var liveCycle) == true &&
                     liveCycle.BoardId == board.Id && liveCycle.WorkstreamId == workstream.Id &&
@@ -792,10 +794,17 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase, IPerson
             correlationId.StartsWith(EstimationCommitmentPrefix, StringComparison.Ordinal))
         {
             // A completed empty pass is not a receipt for later published tickets.
-            var generation = RefinementRecovery.CandidateKey(estimateScope);
-            correlationId = EstimationCommitmentPrefix + ProducerPolicyFingerprint.Digest(correlationId + ":" + generation);
-            existing = directory.Boards.SelectMany(x => x.Items).FirstOrDefault(x =>
-                x.ArchivedAt == null && x.CorrelationId == correlationId);
+            var family = EstimateFamily(correlationId, estimateScope);
+            var legacy = LegacyEstimate(correlationId, estimateScope);
+            correlationId = family + ProducerPolicyFingerprint.Digest(RefinementRecovery.CandidateKey(estimateScope));
+            var cards = directory.Boards.SelectMany(x => x.Items).Where(x => x.ArchivedAt == null &&
+                x.OwnerOrganizationUserId == directory.CurrentOrganizationUserId).ToArray();
+            // Binding a ticket to an author changes its planning revision. Its existing owner
+            // re-reads the board on every wake and already owns this exact ticket set.
+            existing = cards.FirstOrDefault(x => x.Status is PersonalTodoStatuses.Ready or PersonalTodoStatuses.Running &&
+                x.CorrelationId?.StartsWith(family, StringComparison.Ordinal) == true) ??
+                cards.FirstOrDefault(x => x.CorrelationId == correlationId || x.CorrelationId == legacy);
+            if (existing?.CorrelationId is string retainedKey) correlationId = retainedKey;
         }
         if (existing is not null)
         {
@@ -1377,6 +1386,10 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase, IPerson
             return PersonalTodoResult.Blocked("The estimation commitment is missing authoritative workstream, team, board, or planning-digest context.");
 
         var planningSprints = await context.Platform.Work.ListSprintsAsync(boardId, cancellationToken);
+        if (preparation == null && IsScopedEstimate(item) && planningSprints.Any(s => s.Sequence.HasValue &&
+            s.Status is "Active" or "AwaitingAcceptance" or "Completed") &&
+            EstimateAlreadyCommitted(item, planningSprints, (await context.Platform.Work.ReadBoardAsync(boardId, cancellationToken)).Items))
+            return PersonalTodoResult.Completed("The sprint already contains this work and its accepted estimates.");
         if (preparation != null && !planningSprints.Any(x => x.Id == preparation.Sprint && x.Status == "Active"))
             return PersonalTodoResult.Blocked("The original sprint is no longer active. Reassess the input request.");
         if (preparation == null && planningSprints.Any(x => x.Status == "Active" || x.Status == "AwaitingAcceptance" && !source.WorkItemId.HasValue))

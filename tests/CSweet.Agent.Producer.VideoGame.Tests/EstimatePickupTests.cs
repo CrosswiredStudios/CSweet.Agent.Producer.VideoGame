@@ -8,6 +8,62 @@ namespace CSweet.Agent.Producer.VideoGame.Tests;
 [Trait("Category", "AgentHarness")]
 public sealed class EstimatePickupTests
 {
+    [Fact]
+    public async Task Assignment_revision_keeps_one_estimate_owner_and_replay_retires_the_legacy_duplicate()
+    {
+        var board = Guid.NewGuid();
+        var owner = Guid.NewGuid();
+        var sprint = Guid.NewGuid();
+        var now = DateTimeOffset.UtcNow;
+        var source = new PersonalTodoWorkContext(Guid.NewGuid(),Guid.NewGuid(),board,SourceFingerprint:"scope");
+        var basis = SpecialistAgent.SprintEstimationCorrelation(board,"scope",3);
+        var earlier = new PersonalTodoItem(Guid.NewGuid(),Guid.NewGuid(),owner,owner,"Manager","Estimate","",
+            "Completed","High",0,1,null,null,null,[],null,null,now,now) { CorrelationId=basis,WorkContext=source };
+        var task = new WorkItem(Guid.NewGuid(),Guid.NewGuid(),null,null,"Task","Repair","Fix","Ready","High",null,1,1,null)
+            { PlanningRevision=1 };
+        var cards = new List<PersonalTodoItem> { earlier };
+        var runtime = new AgentTestRuntime();
+        _ = new OperatingStateFixture(runtime);
+        runtime.RegisterCapability<object,PersonalTodoDirectory>(PersonalTodoCapabilities.Read,(_,_)=>Task.FromResult(
+                new PersonalTodoDirectory([new(earlier.BoardId,owner,"Manager",null,null,1,cards)],owner)))
+            .RegisterCapability<AddPersonalTodoItemRequest,PersonalTodoItem>(PersonalTodoCapabilities.Add,(r,_)=>{
+                cards.Add(earlier with { Id=Guid.NewGuid(),CorrelationId=r.CorrelationId,Status="Running",
+                    Wait=new(now.AddMinutes(15),"Estimate pending") });
+                return Task.FromResult(cards.Last());
+            });
+        Task<PersonalTodoItem> Add(WorkItem t) => SpecialistAgent.EnsureCommitmentAsync(basis,"Estimate","","High",
+            source,runtime.CreateContext(),default,estimateScope:[t]);
+        var active = await Add(task);
+        Assert.Equal(active.Id,(await Add(task with { PlanningRevision=2 })).Id);
+        Assert.Equal(2,cards.Count);
+        var committed = task with { PlanningRevision=2,EstimatePoints=5,SprintId=sprint,
+            EstimateProvenance = new(Guid.NewGuid(),Guid.NewGuid(),Guid.NewGuid(),3,"digest",0.7m) { PlanningRevision=2 } };
+        var duplicate = earlier with { Id=Guid.NewGuid(),Status="Ready",
+            CorrelationId=SpecialistAgent.LegacyEstimate(basis,[committed]) };
+        cards[1] = duplicate;
+        int completed=0;
+        runtime.RegisterCapability<ClaimPersonalTodoItemRequest,PersonalTodoClaim>(PersonalTodoCapabilities.Claim,(_,_) =>
+                Task.FromResult(new PersonalTodoClaim(cards[1].Status == "Ready" ? cards[1] with { Status="Running" } : null)))
+            .RegisterCapability<WorkBoardReference,IReadOnlyList<WorkSprint>>(WorkSprintCapabilities.Read,(_,_) =>
+                Task.FromResult<IReadOnlyList<WorkSprint>>([JsonSerializer.Deserialize<WorkSprint>("{}")! with {
+                    BoardId=board,Id=sprint,Status="Active",Sequence=3 }]))
+            .RegisterCapability<WorkBoardReference,WorkBoardDetail>(WorkItemCapabilities.Read,(_,_) =>
+                Task.FromResult(new WorkBoardDetail(new(board,"Board","",false,false,1,[]),[],[committed])))
+            .RegisterCapability<CompletePersonalTodoItemRequest,PersonalTodoItem>(PersonalTodoCapabilities.Complete,(r,_)=>{
+                Assert.Equal(duplicate.Id,r.ItemId);
+                completed++;
+                return Task.FromResult(cards[1]=duplicate with { Status="Completed" });
+            });
+        var delivery = Guid.NewGuid();
+        for(int replay=0;replay<2;replay++)
+        {
+            var result = await new AgentTestHost(new SpecialistAgent(),runtime).DeliverEventAsync(PersonalTodoEvents.Available,
+                new PersonalTodoAvailableEvent(owner,earlier.BoardId,duplicate.Id),delivery);
+            Assert.True(result.Succeeded,result.Error);
+        }
+        Assert.Equal(1,completed);
+    }
+
     [Theory]
     [InlineData(false, false)]
     [InlineData(true, false)]
