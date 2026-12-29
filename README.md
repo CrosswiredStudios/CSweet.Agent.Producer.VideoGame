@@ -1,4 +1,6 @@
-# Producer 6.48.5
+# Producer 6.48.6
+
+[Version 6.48.6](releases/6.48.6.md) Bind owner questions to the affected work with SDK 5.76.0. Keep unrelated reminders with the team and preserve completed work when reports are replayed.
 
 [Version 6.48.5](releases/6.48.5.md) Share planning decisions once and reuse unchanged document sections. Resume a previously oversized handoff against its retained scope and reconcile returned corrective proposals before scheduling.
 
