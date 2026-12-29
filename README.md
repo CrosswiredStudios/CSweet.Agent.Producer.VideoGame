@@ -1,6 +1,6 @@
-# Producer 6.48.2
+# Producer 6.48.3
 
-[Version 6.48.2](releases/6.48.2.md) · New sprints use readable goals and leave dates open for evidence-based forecasts.
+[Version 6.48.3](releases/6.48.3.md) Share planning decisions once and reuse unchanged document sections. Resume a previously oversized handoff against its retained scope and reconcile returned corrective proposals before scheduling.
 
 [Version 6.48.1](releases/6.48.1.md) · Producer can return failed checks to the assigned developer once, including eligible tickets already blocked before the update.
 

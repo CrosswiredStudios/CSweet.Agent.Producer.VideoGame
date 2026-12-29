@@ -1,4 +1,5 @@
 using System.Text.Json;
+using CrosswiredStudios.VideoGame.AgentKit;
 using CSweet.Agent.SDK;
 using CSweet.Agent.SDK.VideoGame.Contracts;
 using CSweet.WorkManagement.Contracts;
@@ -28,6 +29,43 @@ public sealed partial class SpecialistAgent
     internal static string RefinementPublicationKey(string key, string digest) =>
         AgentOperatingStateKey.Create("remaining-work-publication:v1", new { key, Digest = digest });
 
+    internal static string RefinementIntentKey(Guid project, string revision, string basis) =>
+        AgentOperatingStateKey.Create("remaining-approved-work:v1", new { WorkstreamId = project, RevisionDigest = revision, basis });
+
+    // A failed request exhausted its own retry budget. Only a new, complete answer
+    // to that same request creates a review obligation. Never restart its author.
+    internal static async Task<bool> QueueReturnedRefinementAsync(Guid project, Guid manager,
+        WorkDeliveryCorrection correction, AgentRuntimeContext context, CancellationToken ct)
+    {
+        var portfolio = await context.Platform.ReadOperatingStateAsync<ProducerOperatingState>(ProjectStateKeys.Portfolio("producer"), ct);
+        if (portfolio == null || !portfolio.Payload.AcceptedHandoffs.TryGetValue(project, out var handoff) ||
+            handoff.WorkstreamId != project || !portfolio.Payload.PlanningCycles.TryGetValue(project, out var cycle) ||
+            cycle.BoardId != correction.BoardId || cycle.ArtifactPackageId != handoff.PlanningPackageId) return false;
+        var key = RefinementIntentKey(project, handoff.RevisionDigest, $"correction:{correction.Id:N}:{correction.CandidateDigest}");
+        var intent = (await context.Platform.ReadOperatingStateAsync<MissingWorkIntent>(key, ct))?.Payload;
+        if (intent == null || intent.Key != key || intent.Request.BoardId != correction.BoardId ||
+            intent.Request.WorkstreamId != project) return false;
+        var original = $"producer-corrective-planning:{correction.Id:N}";
+        var returned = $"{original}:returned:{intent.SessionId:N}";
+        var todos = (await context.Platform.PersonalTodo.ListAsync(ct)).Boards.SelectMany(b => b.Items).ToArray();
+        if (todos.Any(t => t.CorrelationId == returned)) return true;
+        if (!todos.Any(t => t.ArchivedAt == null && t.CorrelationId == original && t.Status == PersonalTodoStatuses.Blocked &&
+            t.WorkContext?.WorkstreamId == project && t.WorkContext.BoardId == correction.BoardId &&
+            t.WorkContext.TeamId == cycle.TeamId && t.WorkContext.SourceFingerprint == correction.Id.ToString("D") &&
+            t.BlockReason?.Contains("exceptionType=AgentModelJsonException", StringComparison.Ordinal) == true)) return false;
+        var session = await context.Platform.Communication.ReadCoordinationAsync(intent.SessionId, ct);
+        if (session.Id != intent.SessionId || session.Status != "Completed" || session.BoardSource?.BoardId != correction.BoardId ||
+            session.Initiator.OrganizationUserId != manager ||
+            session.Turns.Where(t => t.SpeakerOrganizationUserId == session.Target.OrganizationUserId).MaxBy(t => t.Ordinal)
+                is not { Disposition: "Completed", Artifact: { Type: ScopedWorkRefinement.AnswerType, IsFinalPage: true } answer } ||
+            answer.Key != key) return false;
+        await EnsureCommitmentAsync(returned, "Review the returned correction plan",
+            "Check the new proposal against current findings and approved work before scheduling any additions.",
+            WorkPriorities.High, new(WorkstreamId: project, TeamId: cycle.TeamId, BoardId: correction.BoardId,
+                SourceFingerprint: correction.Id.ToString("D")), context, ct);
+        return true;
+    }
+
     private sealed record MissingWorkIntent(Guid SessionId, string Key, WorkRefinementRequest Request);
     private sealed record MissingWorkPublication(IReadOnlyList<Guid> ItemIds);
     private Task<PersonalTodoResult> RefineRemainingApprovedWorkAsync(GameProductionPlanningCycleV1 cycle,
@@ -46,7 +84,7 @@ public sealed partial class SpecialistAgent
         var roster = await ReadManagerTeamAsync(cycle.TeamId, context, ct, cycle.WorkstreamId);
         var contributor = roster is null ? null : SelectRoleMember(roster, VideoGameRoleKeys.TechnicalDirector);
         if (roster is null || contributor is null) return PersonalTodoResult.Blocked("Assign qualified planning coverage for the retained approved outcome: " + reason);
-        var key = AgentOperatingStateKey.Create("remaining-approved-work:v1", new { cycle.WorkstreamId, handoff.RevisionDigest, basis });
+        var key = RefinementIntentKey(cycle.WorkstreamId, handoff.RevisionDigest, basis);
         var intent = await DurableWorkHandoff.GetOrCreateAsync(key, "work.refinement-intent.v1", async () => {
             var package = await context.Platform.Artifacts.GetPackageAsync(cycle.ApprovedPackageId, ct);
             if (package.Version != cycle.ApprovedPackageVersion || package.Status is not ("Accepted" or "Approved")) throw new InvalidOperationException("The approved planning package changed.");
@@ -83,8 +121,7 @@ public sealed partial class SpecialistAgent
         if (answer is not { Disposition: "Completed", Artifact: { Type: ScopedWorkRefinement.AnswerType, IsFinalPage: true } artifact } || artifact.Key != intent.Key)
             return PersonalTodoResult.Blocked("The retained refinement has no complete proposal from its expected contributor.");
         var inputRequest = intent.Request;
-        var draft = artifact.Payload.Deserialize<WorkRefinementDraft>(new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
-        ScopedWorkRefinement.Validate(draft, inputRequest);
+        var draft = await ScopedWorkRefinement.ReadDraftAsync(artifact, inputRequest, context.Platform.Artifacts, ct);
         if (correctionCurrent != null && !draft.Items.Any(i => inputRequest.Kinds.Any(k => k.Kind == i.Kind && k.Executable)))
             return PersonalTodoResult.Blocked("The corrective proposal needs an executable assignment before publication.");
         var source = await ScopedWorkRefinement.ReadSourceAsync(inputRequest, context.Platform, ct);

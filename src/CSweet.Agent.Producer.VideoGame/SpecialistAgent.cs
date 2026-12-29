@@ -853,7 +853,8 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase, IPerson
                 heldWait.Reason.StartsWith(SchedulingWait, StringComparison.Ordinal) &&
                 existing.WorkContext?.DecisionId is Guid direction && existing.WorkContext.BoardId == workContext.BoardId
                     ? $"decision-check-v1:{direction:N}" : null;
-            if ((decisionReview ?? UpgradeRecovery(existing, correlationId)) is { } recovery &&
+            var migration = UpgradeRecovery(existing, correlationId);
+            if ((decisionReview ?? migration) is { } recovery &&
                 workContext.WorkstreamId.HasValue && workContext.TeamId.HasValue &&
                 existing.WorkContext?.WorkstreamId == workContext.WorkstreamId && existing.WorkContext.TeamId == workContext.TeamId &&
                 existing.WorkContext.SourceFingerprint == workContext.SourceFingerprint &&
@@ -891,7 +892,7 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase, IPerson
                     return await context.Platform.PersonalTodo.RequeueAsync(
                         new RequeuePersonalTodoItemRequest(existing.Id, existing.Revision,
                             $"producer-requeue:{existing.Id:N}:{existing.Revision}:{workContext.SourceFingerprint}")
-                        { ReconcileOnly = decisionReview is not null || correlationId.StartsWith(PlanningCommitmentPrefix, StringComparison.Ordinal) &&
+                        { ReconcileOnly = decisionReview is not null || migration == "planning-document-collection-v1" || correlationId.StartsWith(PlanningCommitmentPrefix, StringComparison.Ordinal) &&
                             existing.BlockReason?.StartsWith(ExhaustedRefinement, StringComparison.Ordinal) == true }, cancellationToken);
                 }
                 catch (PlatformCapabilityException exception) when (exception.Code == PlatformCapabilityErrorCode.Conflict)
@@ -1925,7 +1926,7 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase, IPerson
             PlanningResponseRequirements(expectedArtifactType, progressivePlanning) + " " +
             "The exact supplied source package is accepted for planning; historical pending-approval text does not reopen its approval. Delegated design work and future evidence are work, not new approval requirements.";
         if (!string.IsNullOrWhiteSpace(additionalContext)) message += "\n" + additionalContext;
-        if (managerDirections.Count > 0)
+        if (!progressivePlanning && managerDirections.Count > 0)
             message += " Incorporate these recorded Video Game Director decisions into the proposal and close only the questions they resolve: " +
                 string.Join(" ", managerDirections);
         var sessionKey = managerDirections.Count == 0
@@ -1934,10 +1935,13 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase, IPerson
                 JsonSerializer.Serialize(new { cycle.PlanningFingerprint, targetUserId, managerDirections }))}:directions-v2";
         // The board coordination request carries this message durably to the
         // specialist. A parallel direct chat turn can block the same agent.
-        Task<AgentCoordinationSession> StartAsync(StartBoardCoordinationRequest candidate)
+        async Task<AgentCoordinationSession> StartAsync(StartBoardCoordinationRequest candidate)
         {
-            var handoff = BoundPlanningHandoff(candidate.InitialMessage, candidate.Artifact!);
-            return context.Platform.Communication.StartBoardCoordinationAsync(candidate with
+            var attachment = candidate.Artifact!;
+            if (progressivePlanning && managerDirections.Count > 0)
+                attachment = await ReferenceDirectionsAsync(attachment, cycle, managerDirections, context.Platform.Artifacts, cancellationToken);
+            var handoff = BoundPlanningHandoff(candidate.InitialMessage, attachment);
+            return await context.Platform.Communication.StartBoardCoordinationAsync(candidate with
                 { InitialMessage = handoff.Message, Artifact = handoff.Artifact }, cancellationToken);
         }
         var start = new StartBoardCoordinationRequest(targetUserId, boardId, subject, objective,

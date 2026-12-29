@@ -7,6 +7,26 @@ namespace CSweet.Agent.Producer.VideoGame.Tests;
 
 public sealed partial class BrickstormDeliveryTests
 {
+    [Fact, Trait("Category", "AgentHarness")]
+    public async Task Oversized_handoff_reassessment_preserves_the_card_and_replays_once()
+    {
+        var fixture = new BrickstormFixture();
+        var original = fixture.Card with { Status = PersonalTodoStatuses.Blocked,
+            BlockReason = "Stopped after 6 automatic retries without success. Last failure: InvalidOperationException: Planning coordination exceeds both message and artifact bounds; no scope was truncated." };
+        var queue = new PlanningCard(original, fixture.Runtime);
+        queue.ConnectCorrectionWake(fixture.Runtime);
+        for (var replay = 0; replay < 2; replay++)
+        {
+            var next = await SpecialistAgent.EnsureCommitmentAsync(original.CorrelationId!, "Planning", "Continue planning",
+                WorkPriorities.High, original.WorkContext!, fixture.Runtime.CreateContext(), default);
+            Assert.Equal(original.Id, next.Id);
+            Assert.Equal(PersonalTodoStatuses.Ready, next.Status);
+        }
+        Assert.Single(queue.Requeues);
+        Assert.True(queue.Requeues[0].ReconcileOnly);
+        Assert.Equal(original.WorkContext, queue.Card.WorkContext);
+    }
+
     [Theory, Trait("Category", "AgentHarness")]
     [InlineData("current", true)]
     [InlineData("stale-brief", false)]
@@ -78,8 +98,11 @@ public sealed partial class BrickstormDeliveryTests
         Assert.Single(queue.Requeues);
         var request = Assert.Single(fixture.Requests.Skip(1));
         Assert.Equal(stopped.Target.OrganizationUserId, request.TargetOrganizationUserId);
-        Assert.Contains(direction, request.InitialMessage);
-        Assert.Contains(decision.Id.ToString("D"), request.InitialMessage);
+        var directions = request.Artifact!.Payload.GetProperty("progressivePlanning").GetProperty("managerDirections");
+        var retained = Assert.Single(directions.EnumerateArray()).GetString();
+        Assert.Contains(direction, retained);
+        Assert.Contains(decision.Id.ToString("D"), retained);
+        Assert.DoesNotContain(direction, request.InitialMessage);
         Assert.Single(fixture.Sprints);
     }
 

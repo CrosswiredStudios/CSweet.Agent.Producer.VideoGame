@@ -33,6 +33,8 @@ public sealed partial class SpecialistAgent
             reason.Contains("PlatformCapabilityException: The LLM provider could not fit the request and its response budget in the model's context window.", StringComparison.Ordinal))
             return $"decision-report-v1:{decision:N}";
         if (!correlation.StartsWith(PlanningCommitmentPrefix, StringComparison.Ordinal)) return null;
+        if (reason.EndsWith("Planning coordination exceeds both message and artifact bounds; no scope was truncated.", StringComparison.Ordinal))
+            return "planning-document-collection-v1";
         if (reason.EndsWith("Invalid operating-state request: Operating-state payload must be an object within 128000 serialized characters.", StringComparison.Ordinal))
             return "document-review-v1";
         // Older SDK waits contain the serialized platform rejection after the exception name.

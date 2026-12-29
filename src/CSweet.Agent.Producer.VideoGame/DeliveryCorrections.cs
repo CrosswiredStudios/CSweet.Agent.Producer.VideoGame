@@ -47,6 +47,10 @@ public sealed partial class SpecialistAgent
         var pending = plans.Values.Where(p => p.Status is "Active" or "Paused")
             .SelectMany(p => p.Corrections.Where(c => c.Status != "Completed" && c.OwnerOrganizationUserId == manager)
                 .Select(c => (Parent: p, Correction: c))).ToArray();
+        if (pending is [{ Parent.Status: "Active", Correction: { Status: "NeedsPlanning",
+                FollowUpPlanId: null, SourceItemId: null } unbound }] &&
+            unbound.SourceItemIds is not { Count: > 0 } && unbound.RemediationTaskIds is not { Count: > 0 } &&
+            await QueueReturnedRefinementAsync(project, manager, unbound, context, ct)) return true;
         if (pending.Any(x => x.Correction.FollowUpPlanId is null)) return false;
         foreach (var (parent, correction) in pending)
         {
