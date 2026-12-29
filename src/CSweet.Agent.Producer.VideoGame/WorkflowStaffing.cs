@@ -65,7 +65,9 @@ public sealed partial class SpecialistAgent
                     var plans = await ReadProjectDeliveryHistoryAsync(project, context, token);
                     // A correction already has authoritative delivery and staffing bindings.
                     // Rebuilding the original increment would select completed siblings as well.
-                    var validating = plans.Where(p => HierarchicalProjectDelivery.IsValidatingRelease(p, board.Id)).ToArray();
+                    var validating = plans.Where(p => HierarchicalProjectDelivery.IsValidatingRelease(p, board.Id) ||
+                        cycle.AdaptivePlanning && p.ManagerOrganizationUserId == manager &&
+                        HierarchicalProjectDelivery.HasUnboundReview(p, board.Id)).ToArray();
                     var pinned = plans.Except(validating).Where(p => p.Status is "Active" or "Paused" or "Draft").ToArray();
                     if (pinned.Length > 1 && HasBoundCorrectiveScope(detail, pinned, readinessSprintId)) return null;
                     if (cycle.AdaptivePlanning)

@@ -142,7 +142,11 @@ public sealed partial class BrickstormDeliveryTests
                 return Task.FromResult(saved);
             })
             .RegisterCapability<AddPersonalTodoItemRequest, PersonalTodoItem>(PersonalTodoCapabilities.Add, (r, _) => {
-                if (r.WorkContext?.WorkItemId != null) estimates.Add(r.CorrelationId!);
+                if (r.CorrelationId?.StartsWith("producer-estimation:") == true)
+                {
+                    Assert.Null(r.WorkContext!.WorkItemId);
+                    estimates.Add(r.CorrelationId);
+                }
                 return Task.FromResult(seed with { Id = Guid.NewGuid() });
             });
         }

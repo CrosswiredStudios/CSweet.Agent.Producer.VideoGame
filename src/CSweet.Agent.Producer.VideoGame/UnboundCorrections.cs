@@ -100,12 +100,12 @@ public sealed partial class SpecialistAgent
                 published = PersonalTodoResult.Completed("Published approved corrective work for estimation. The rejected evidence still requires independent review.");
                 var pending = additions.FirstOrDefault(t => IsSprintCandidate(t, sprints));
                 if (pending == null) return;
-                await EnsureCommitmentAsync(CorrectionEstimationCorrelation(correction.BoardId, digest,
-                    PlanningSprintSequence(sprints), correction.Id), "Estimate missing corrective work",
+                await EnsureCommitmentAsync(SprintEstimationCorrelation(correction.BoardId, digest,
+                    PlanningSprintSequence(sprints)), "Estimate missing corrective work",
                     "Verify staffing, estimates and dependencies of the approved addition. Keep the finding open for independent review.",
                     WorkPriorities.High, new(WorkstreamId: plan.WorkstreamId, TeamId: team, BoardId: correction.BoardId,
-                        WorkItemId: pending.Id, SourceFingerprint: digest), context, ct);
-            }, StillCurrentAsync);
+                        SourceFingerprint: digest), context, ct, estimateScope: PendingSprintCandidates(board.Items, sprints));
+            }, StillCurrentAsync, findings.OrderBy(f => f.Id).Select(f => new RefinementFinding(f.Id, f.Summary)).ToArray());
         return published ?? result;
     }
 }

@@ -230,7 +230,7 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase, IPerson
                 if (reference is { Active: false }) return PersonalTodoResult.Completed("The planning finding was resolved or superseded; its advice remains in the audit history.");
             }
             var complete=session.Status==AgentCoordinationStatuses.Completed&&session.Turns.Any(t=>t.SpeakerOrganizationUserId==session.Target.OrganizationUserId&&
-                t.Artifact?.Type is WorkContributions.AnswerType or "video-game.game-design-consultation.v1");
+                t.Artifact?.Type is WorkContributions.AnswerType or ScopedWorkRefinement.AnswerType or "video-game.game-design-consultation.v1");
             return await TrackedCollaboration.ReviewAsync(context,item,new(complete) {
                 OutcomeSummary="Scoped advice is retained for the current planning assessment; it grants no approval or execution authority.",
                 WaitingReason = item.Description ?? "The accountable agents are reconciling the planning responsibility." },cancellationToken);
@@ -488,8 +488,8 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase, IPerson
                         var detail = await context.Platform.Work.ReadBoardAsync(board.Id, planningToken);
                         // A pending decision is work to track, not evidence that no work remains.
                         // The execution callback still enforces the planning-decision gate.
-                        var candidateExists = PendingSprintCandidates(detail.Items, sprints).Count > 0;
-                        if (candidateExists)
+                        var estimateScope = PendingSprintCandidates(detail.Items, sprints);
+                        if (estimateScope.Count > 0)
                         {
                             var nextSequence = PlanningSprintSequence(sprints);
                             _ = await EnsureCommitmentAsync(
@@ -503,7 +503,7 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase, IPerson
                                     TeamId = entry.ActiveTeam?.TeamId,
                                     BoardId = board.Id,
                                     SourceFingerprint = planningCycle.ReconciledDigest
-                                }, context, planningToken);
+                                }, context, planningToken, estimateScope: estimateScope);
                         }
                     }
                 }
@@ -783,11 +783,20 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase, IPerson
         bool scopeAmendmentReady = false,
         DateTimeOffset? dependencyChangedAt = null,
         bool resourceDependencyChanged = false,
-        bool inputBoundaryReady = false)
+        bool inputBoundaryReady = false, IReadOnlyList<WorkItem>? estimateScope = null)
     {
         var directory = await context.Platform.PersonalTodo.ListAsync(cancellationToken);
         var existing = directory.Boards.SelectMany(x => x.Items).FirstOrDefault(x =>
             x.ArchivedAt is null && string.Equals(x.CorrelationId, correlationId, StringComparison.Ordinal));
+        if (existing?.Status == PersonalTodoStatuses.Completed && estimateScope is { Count: > 0 } &&
+            correlationId.StartsWith(EstimationCommitmentPrefix, StringComparison.Ordinal))
+        {
+            // A completed empty pass is not a receipt for later published tickets.
+            var generation = RefinementRecovery.CandidateKey(estimateScope);
+            correlationId = EstimationCommitmentPrefix + ProducerPolicyFingerprint.Digest(correlationId + ":" + generation);
+            existing = directory.Boards.SelectMany(x => x.Items).FirstOrDefault(x =>
+                x.ArchivedAt == null && x.CorrelationId == correlationId);
+        }
         if (existing is not null)
         {
             if (correlationId.StartsWith(InputReviewPrefix, StringComparison.Ordinal))
@@ -1316,10 +1325,12 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase, IPerson
         }
         await EnsureDraftSprintAsync(boardId, workstream.Name, context, cancellationToken);
         await PopulateDraftScopeAsync(boardId, context, cancellationToken);
-        if (currentBoard.Items.Any(x => x.ExecutionMode == WorkItemExecutionModes.Executable &&
-                x.Status is not ("Completed" or "Done" or "Cancelled") && CanPrepareWithPlanningDecisions(x, priorCycle)))
+        var estimationSprints = await context.Platform.Work.ListSprintsAsync(boardId, cancellationToken);
+        var estimateScope = PendingSprintCandidates((await context.Platform.Work.ReadBoardAsync(boardId, cancellationToken)).Items,
+            estimationSprints).Where(x => CanPrepareWithPlanningDecisions(x, priorCycle)).ToArray();
+        var scheduled = false;
+        if (estimateScope.Length > 0)
         {
-            var estimationSprints = await context.Platform.Work.ListSprintsAsync(boardId, cancellationToken);
             var estimation = await EnsureCommitmentAsync(
                 SprintEstimationCorrelation(boardId, reconciledDigest, PlanningSprintSequence(estimationSprints)),
                 "Estimate draft scope and reconcile sprint staffing",
@@ -1328,7 +1339,8 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase, IPerson
                     : "Collect estimates and QA readiness only for declared engineering prerequisites and research spikes. Keep decision-dependent implementation out of the sprint; completing a prerequisite does not approve a pending decision.",
                 WorkPriorities.Critical,
                 source with { SourceFingerprint = reconciledDigest },
-                context, cancellationToken);
+                context, cancellationToken, estimateScope: estimateScope);
+            scheduled = estimation.Status is PersonalTodoStatuses.Ready or PersonalTodoStatuses.Running;
             if (roleRepair?.ScopeDirection is not null && estimation.Status == "Blocked" &&
                 estimation.BlockReason?.Contains("The candidate planning evidence changed.", StringComparison.Ordinal) == true)
                 await context.Platform.PersonalTodo.RequeueAsync(new(estimation.Id, estimation.Revision,
@@ -1337,11 +1349,12 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase, IPerson
         if (progressiveMode && priorCycle.Progressive is { } progress)
         {
             await PersistPlanningCycleAsync(context.Platform, operatingState, priorCycle with {
-                Progressive = RetirePublishedDrafts(progress with { ScheduledArtifactDigest = technicalArtifact!.Digest, LastPublishedSessionId = technicalSession.Id,
-                    ScheduledSprintSequence = PlanningSprintSequence(await context.Platform.Work.ListSprintsAsync(boardId, cancellationToken)) }), UpdatedAt = DateTimeOffset.UtcNow }, cancellationToken);
+                Progressive = RetirePublishedDrafts(progress with { ScheduledArtifactDigest = scheduled ? technicalArtifact!.Digest : progress.ScheduledArtifactDigest, LastPublishedSessionId = technicalSession.Id,
+                    ScheduledSprintSequence = scheduled ? PlanningSprintSequence(estimationSprints) : progress.ScheduledSprintSequence }), UpdatedAt = DateTimeOffset.UtcNow }, cancellationToken);
             if (questions.Count > 0) return PersonalTodoResult.Blocked(DescribePlanningBlocker(questions, currentPlanningDecisions,
                 workstreamId, handoff.RevisionDigest, roster.LeadDisplayName));
             return PersonalTodoResult.WaitingUntil(DateTimeOffset.UtcNow.Add(CoordinationReviewDelay),
+                !scheduled ? "The current increment has no new work queued for estimates. The team will resume when eligible work is available." :
                 "The detailed increment is published and queued for estimates and readiness. Later Stories remain visible for review as delivery progresses.");
         }
         return questions.Count == 0
