@@ -18,7 +18,9 @@ public sealed partial class SpecialistAgent
         if (rejected is not { Status: "Blocked", Candidate: { } candidate } || rejected.BoardId != correction.BoardId ||
             candidate.Digest != correction.CandidateDigest || candidate.ScopeRevision != plan.ScopeRevision ||
             findings.Length == 0 || findings.Length != correction.FindingIds.Count ||
-            plan.Corrections.Count(c => c.Status != "Completed") != 1)
+            correction.OwnerOrganizationUserId != plan.ManagerOrganizationUserId ||
+            plan.Corrections.Any(c => c.Status != "Completed" && c.Id != correction.Id &&
+                (c.FollowUpPlanId.HasValue || c.Id.CompareTo(correction.Id) < 0) && c.FindingIds.Intersect(correction.FindingIds).Any()))
             return PersonalTodoResult.Blocked("Reconcile the changed candidate or findings before adding corrective work.");
 
         var detail = await context.Platform.Work.ReadBoardAsync(correction.BoardId, ct);
@@ -76,9 +78,12 @@ public sealed partial class SpecialistAgent
             var portfolio = await context.Platform.ReadOperatingStateAsync<ProducerOperatingState>(ProjectStateKeys.Portfolio("producer"), ct);
             return current is { Status: "Active" } && current.ScopeRevision == plan.ScopeRevision &&
                 current.ManagerOrganizationUserId == plan.ManagerOrganizationUserId &&
-                current.Corrections.Any(c => c.Id == correction.Id && c.Revision == correction.Revision && c.Status == "NeedsPlanning") &&
+                current.Corrections.Any(c => c.Id == correction.Id && c.Revision == correction.Revision && c.Status == "NeedsPlanning" &&
+                    c.OwnerOrganizationUserId == correction.OwnerOrganizationUserId && c.CandidateDigest == candidate.Digest &&
+                    c.ExecutionId == rejected.Id && c.BoardId == correction.BoardId && c.FindingIds.Order().SequenceEqual(correction.FindingIds.Order())) &&
                 current.Executions.Any(e => e.Id == rejected.Id && e.Status == "Blocked" && e.Candidate?.Digest == candidate.Digest) &&
-                findings.All(f => current.Findings.Any(latest => latest.Id == f.Id && latest.Status == "Open")) &&
+                findings.All(f => current.Findings.Any(latest => latest.Id == f.Id && latest.Status == "Open" &&
+                    latest.ExecutionId == f.ExecutionId && latest.CandidateDigest == f.CandidateDigest && latest.Summary == f.Summary)) &&
                 portfolio?.Payload.AcceptedHandoffs.GetValueOrDefault(plan.WorkstreamId) == handoff &&
                 portfolio.Payload.PlanningCycles.GetValueOrDefault(plan.WorkstreamId)?.ReconciledDigest == digest;
         }
@@ -90,6 +95,11 @@ public sealed partial class SpecialistAgent
             {
                 if (!await StillCurrentAsync()) return;
                 var board = await context.Platform.Work.ReadBoardAsync(correction.BoardId, ct);
+                if (ids.Count == 0 && board.Board.ManagerOrganizationUserId == plan.ManagerOrganizationUserId)
+                {
+                    published = PersonalTodoResult.Completed("The owner retained the finding links for the next plan review. No new work or sprint is needed now. Verification remains open.");
+                    return;
+                }
                 var sprints = await context.Platform.Work.ListSprintsAsync(correction.BoardId, ct);
                 var additions = board.Items.Where(t => ids.Contains(t.Id) && t.ExecutionMode == WorkItemExecutionModes.Executable).ToArray();
                 if (board.Board.ManagerOrganizationUserId != plan.ManagerOrganizationUserId || additions.Length == 0)

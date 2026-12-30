@@ -174,7 +174,7 @@ public sealed partial class SpecialistAgent
         var held = authorizedCorrections is { Count: > 0 } ? sprints.SingleOrDefault(s => s.Status == "AwaitingAcceptance") : null;
         var sprint = held ?? PlannedSprint(sprints);
         var candidates = items.Where(item => (authorizedCorrections is not { Count: > 0 } || authorizedCorrections.Contains(item.Id)) &&
-            IsSprintCandidate(item, sprints, authorizedCorrections) &&
+            IsSprintCandidate(item, sprints, authorizedCorrections) && RefinementPublication.Complete(item, items) &&
             (item.SprintId is null || item.SprintId == sprint?.Id)).ToArray();
         if (sprint is null || held is not null) return candidates;
         var selected = candidates.Where(item => item.SprintId == sprint.Id).ToArray();
