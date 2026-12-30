@@ -1577,7 +1577,12 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase, IPerson
             {
                 var current = (await context.Platform.Work.ReadBoardAsync(boardId, cancellationToken)).Items
                     .Single(x => x.Id == estimate.WorkItemId);
-                if (current.EstimatePoints == estimate.EstimatePoints && current.EstimateProvenance?.SourceDigest == sourceProposal.Evidence.Digest)
+                var selected = candidates.Single(t => t.Id == current.Id);
+                if (current.PlanningRevision != selected.PlanningRevision || PrimaryExecutionAssignment(current)?.SelectionEvidence?.DecisionFingerprint != PrimaryExecutionAssignment(selected)?.SelectionEvidence?.DecisionFingerprint ||
+                    PrimaryExecutionAssignment(current)?.AgentInstallationId != sourceProposal.Author.AgentInstallationId)
+                    return PersonalTodoResult.RetryLater("The estimate owner or planned work changed. Reconcile only the affected items.");
+                if (current.EstimatePoints == estimate.EstimatePoints && current.EstimateProvenance?.SourceDigest == sourceProposal.Evidence.Digest &&
+                    current.EstimateProvenance.PlanningRevision == current.PlanningRevision)
                     continue;
                 _ = await context.Platform.Work.EstimateAsync(new EstimateWorkItemRequest(boardId, current.Id,
                     estimate.EstimatePoints, current.Revision,

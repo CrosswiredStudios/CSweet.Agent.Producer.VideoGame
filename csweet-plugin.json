@@ -20,7 +20,7 @@
   },
   "id": "com.csweet.video-game-producer",
   "name": "Gabriel Reyes",
-  "version": "6.48.6",
+  "version": "6.49.0",
   "publisher": {
     "id": "com.csweet",
     "name": "C-Sweet"
@@ -445,6 +445,11 @@
       "name": "platform.llm.chat-stream.v1",
       "scope": "organization",
       "purpose": "Produce grounded role-owned deliverables from exact project evidence."
+    },
+    {
+      "name": "work.item.types.read.v1",
+      "scope": "team",
+      "purpose": "Check allowed work types and their parent relationships before requesting new work."
     },
     {
       "name": "work.item.read",

@@ -1,6 +1,6 @@
-# Producer 6.48.6
+# Producer 6.49.0
 
-[Version 6.48.6](releases/6.48.6.md) Bind owner questions to the affected work with SDK 5.76.0. Keep unrelated reminders with the team and preserve completed work when reports are replayed.
+[Version 6.49.0](releases/6.49.0.md) Review incremental plans with SDK 5.79.0. Check available work types, retain prior work and reconcile interrupted publication.
 
 [Version 6.48.5](releases/6.48.5.md) Share planning decisions once and reuse unchanged document sections. Resume a previously oversized handoff against its retained scope and reconcile returned corrective proposals before scheduling.
 
@@ -699,3 +699,7 @@ From the agent repository, run `dotnet test --filter Category=AgentHarness` afte
 ## Project pipelines (6.25.0)
 
 Select the deployed healthy development build for gameplay assessment even when a newer pipeline run has failed. Review `platform.pipeline.read.v1` when updating the installation.
+
+## Planning permissions
+
+The Producer requests `work.item.types.read.v1` to read the authorized board's work types and allowed parent relationships. It needs board access to plan additional work. An existing reviewed proposal keeps its own source pins and still passes the board's admission checks. When the board allows both a Task and a Bug, the contributor can choose either for a new increment. Each approved increment has its own evidence boundary. The Producer can accept a complete register with no new work and skip estimation.

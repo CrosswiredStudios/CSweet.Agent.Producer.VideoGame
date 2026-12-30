@@ -25,10 +25,11 @@ public sealed partial class SpecialistAgent
     {
         try
         {
-            if (await ResumeAssignedRepairAsync(project, context, token)) return;
-            await DeliveryCorrectionCoordinator.ReconcileProjectAsync(project, context,
+            var retainedReviews = new HashSet<Guid>();
+            if (await ResumeAssignedRepairAsync(project, context, token, retainedReviews)) return;
+            await DeliveryCorrectionCoordinator.ReconcileAvailableAsync(project, context,
                 () => CreateDelegationChatClient(context, null, "delivery-correction-source"),
-                (request,ct)=>PrepareCorrectiveWorkAsync(request,context,ct),token);
+                (request,ct)=>PrepareCorrectiveWorkAsync(request,context,ct),retainedReviews,token);
         }
         catch (PlatformCapabilityException ex) when (ex.Code == PlatformCapabilityErrorCode.Denied &&
             (ex.Capability == "work.delivery.read.v1" ||
@@ -39,7 +40,7 @@ public sealed partial class SpecialistAgent
 
     // A paused ancestor must not starve the actionable leaf of a retained
     // correction chain. Reuse the manager's exact binding after an upgrade.
-    private async Task<bool> ResumeAssignedRepairAsync(Guid project, AgentRuntimeContext context, CancellationToken ct)
+    private async Task<bool> ResumeAssignedRepairAsync(Guid project, AgentRuntimeContext context, CancellationToken ct, HashSet<Guid> retainedReviews)
     {
         if (!Guid.TryParse(context.Identity?.EmployeeId, out var manager)) return false;
         var plans = (await ReadProjectDeliveryHistoryAsync(project, context, ct))
@@ -47,11 +48,12 @@ public sealed partial class SpecialistAgent
         var pending = plans.Values.Where(p => p.Status is "Active" or "Paused")
             .SelectMany(p => p.Corrections.Where(c => c.Status != "Completed" && c.OwnerOrganizationUserId == manager)
                 .Select(c => (Parent: p, Correction: c))).ToArray();
-        if (pending is [{ Parent.Status: "Active", Correction: { Status: "NeedsPlanning",
-                FollowUpPlanId: null, SourceItemId: null } unbound }] &&
-            unbound.SourceItemIds is not { Count: > 0 } && unbound.RemediationTaskIds is not { Count: > 0 } &&
-            await QueueReturnedRefinementAsync(project, manager, unbound, context, ct)) return true;
-        if (pending.Any(x => x.Correction.FollowUpPlanId is null)) return false;
+        foreach (var (parent, unbound) in pending)
+            if (parent.Status == "Active" && unbound is { Status: "NeedsPlanning", FollowUpPlanId: null, SourceItemId: null } &&
+                unbound.SourceItemIds is not { Count: > 0 } && unbound.RemediationTaskIds is not { Count: > 0 } &&
+                await QueueReturnedRefinementAsync(project, manager, unbound, context, ct))
+                retainedReviews.Add(unbound.Id);
+        if (pending.Any(x => x.Correction.FollowUpPlanId is null)) return pending.Length == retainedReviews.Count;
         foreach (var (parent, correction) in pending)
         {
             if (!plans.TryGetValue(correction.FollowUpPlanId!.Value, out var next) ||

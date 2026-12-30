@@ -13,6 +13,7 @@ public sealed partial class BrickstormDeliveryTests
     [InlineData("missing")]
     [InlineData("unrelated-overlap")]
     [InlineData("publish")]
+    [InlineData("independent")]
     [InlineData("changed-during-review")]
     [InlineData("stale")]
     [InlineData("changed-owner")]
@@ -55,7 +56,7 @@ public sealed partial class BrickstormDeliveryTests
             Planning = planning with { DependencyItemIds = [story.Id], AcceptanceCriteria = [route == "unrelated-overlap" ? "Record the decision" : check] } };
         var summary = new WorkBoardSummary(board, "Board", "", false, false, 1, []) { WorkstreamId = project,
             TeamId = seed.WorkContext.TeamId, ManagerOrganizationUserId = route == "changed-owner" ? Guid.NewGuid() : manager };
-        var review = route is "publish" or "changed-during-review";
+        var review = route is "publish" or "independent" or "changed-during-review";
         var detail = new WorkBoardDetail(summary, [], route == "missing" || review ? [story] : [story, successor]);
         var release = new WorkDeliveryScopeSnapshot("Release", null, board, 1, [], planning, []) {
             TicketWorkflow = new(Guid.NewGuid(), []) { CompleteContainerItemIds = [story.Id] } };
@@ -74,7 +75,16 @@ public sealed partial class BrickstormDeliveryTests
             [new(correction.ExecutionId, "Release", null, board, "Blocked", "technical-review", 1, candidate, "Missing build", [stage], [])],
             DateTimeOffset.UtcNow, DateTimeOffset.UtcNow) {
                 Corrections = [correction], Findings = [new(failed, correction.ExecutionId, digest, "Supply the executable build", "Open", [], null)] };
+        if (route == "independent")
+            plan = plan with { Corrections = [correction, correction with {
+                Id=Guid.NewGuid(), ExecutionId=Guid.NewGuid(), CandidateDigest=new string('b',64), FindingIds=[Guid.NewGuid()] }] };
         var calls = 0;
+        f.Runtime.RegisterCapability<ReadWorkItemTypesRequest, WorkItemTypeCatalog>(WorkItemCapabilities.ReadTypes,
+            (input, _) => Task.FromResult(new WorkItemTypeCatalog(1, [], [
+                new("video-game.milestone.v1","Milestone","Epic",[],[],"game",[]),
+                new("video-game.feature.v1","Feature","Story",[],["video-game.milestone.v1"],"game",[]) { ExecutionMode = WorkItemExecutionModes.Container },
+                new("video-game.task.v1","Task","Task",[],["video-game.feature.v1"],"game",[]),
+                new("video-game.bug.v1","Bug","Bug",[],["video-game.feature.v1"],"game",[])], [])));
         f.Runtime.RegisterCapability<ReadWorkDeliveryPlansRequest, IReadOnlyList<WorkDeliveryPlanResponse>>(WorkDeliveryCapabilities.Read,
             (_, _) => Task.FromResult<IReadOnlyList<WorkDeliveryPlanResponse>>([plan]))
             .RegisterCapability<WorkBoardReference, WorkBoardDetail>(WorkItemCapabilities.Read, (_, _) => Task.FromResult(detail))
@@ -136,7 +146,7 @@ public sealed partial class BrickstormDeliveryTests
             .RegisterCapability<CreateWorkItemRequest, WorkItem>(WorkItemCapabilities.Create, (r, _) => {
                 var saved = story with { Id = Guid.NewGuid(), ParentItemId = r.ParentItemId, Title = r.Title, Kind = r.Kind,
                     ExecutionMode = r.Kind == "Task" ? WorkItemExecutionModes.Executable : "Container",
-                    Planning = r.Planning, ProposalProvenance = r.ProposalProvenance };
+                    Description = r.Description, TypeKey = r.TypeKey, Planning = r.Planning, ProposalProvenance = r.ProposalProvenance };
                 created.Add(saved);
                 detail = detail with { Items = [.. detail.Items, saved] };
                 return Task.FromResult(saved);
@@ -173,7 +183,7 @@ public sealed partial class BrickstormDeliveryTests
         }
         Assert.Equal(route == "successor" ? 1 : 0, calls);
         Assert.Equal(review ? 1 : 0, reviews);
-        if (route == "publish")
+        if (route is "publish" or "independent")
         {
             Assert.Equal(["Epic", "Story", "Task"], created.Select(i => i.Kind));
             Assert.Equal(created[1].Id, created[2].ParentItemId);
