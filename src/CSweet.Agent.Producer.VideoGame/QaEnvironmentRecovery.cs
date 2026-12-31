@@ -115,7 +115,10 @@ public sealed partial class SpecialistAgent
         static bool Eligible(AgentTeammate m) => m is { IsAvailable: true, RuntimeEligibility: "Eligible", AgentInstallationId: not null };
         bool CanMeasure(AgentTeammate m) => Eligible(m) && m.AgentInstallationId == stage.AgentInstallationId &&
             m.SpecializationKeys.Contains(skill);
-        if (roster?.Members.Any(CanMeasure) != true) return true;
+        if (roster?.Members.Where(CanMeasure).ToArray() is not [var worker]) return true;
+        var checks = worker.RuntimeObservations.Where(c => c.Specialization == skill).ToArray();
+        if (finalReview && checks is not ([] or [{ Available: true }])) return true;
+        var routeCheck = finalReview ? checks.SingleOrDefault() : null;
         var peers = roster.Members.Where(m => m.AgentInstallationId != null && m.AgentInstallationId != stage.AgentInstallationId &&
             Guid.TryParse(m.EmployeeId, out var id) && id != self && id != supervisor).OrderBy(m => m.EmployeeId, StringComparer.Ordinal).ToArray();
         if (peers.Length == 0) return true;
@@ -132,27 +135,41 @@ public sealed partial class SpecialistAgent
         if (route.Owner is not int index || !Eligible(peers[index])) return true;
         var owner = peers[index];
         var id = Guid.Parse(owner.EmployeeId);
-        var investigationKey = AgentOperatingStateKey.Create("qa-investigation", new { basis, id, owner.AgentInstallationId });
+        var retry = new WorkRetryTarget(stage.Id, outcome.AttemptId, stage.AssignmentRevision, ticket.PlanningRevision);
+        var inquiry = AgentOperatingStateKey.Create("qa-investigation", new { basis, id, owner.AgentInstallationId });
+        // Never fall back to a pre-observation answer after a worker disappears. A new observation
+        // can resolve a conditional answer, but must go back to the specialist for confirmation.
+        var observedKey = AgentOperatingStateKey.Create("qa-observed", inquiry);
+        if (routeCheck is not null)
+            await DurableWorkHandoff.GetOrCreateAsync(observedKey, "work.qa-observed.v1", () => Task.FromResult(routeCheck), context, ct);
+        else if (finalReview && await context.Platform.ReadOperatingStateAsync<RuntimeObservation>(observedKey, ct) is not null)
+            return true;
+        var investigationKey = retry.Key(AgentOperatingStateKey.Create("qa-review", new { inquiry, routeCheck }));
         var session = await OpenInvestigationAsync(investigationKey, basis, id, project, board, item, commit,
-            decision, brief, outcome, finalReview ? planning : null, context, ct);
+            decision, brief, outcome, finalReview ? planning : null, routeCheck, retry, context, ct);
+        if (session.RequiresRuntimeCheck && routeCheck is null) return true;
         Task<WorkContributionEvidence?> AdviceAsync() => ReadInvestigationAsync(session, investigationKey, basis, self, owner, project, board, context, ct);
         if (finalReview) await ResumeLegacyTrackingAsync(board, item, decision, self, context, ct);
-        if (await AdviceAsync() is not { } advice) return true;
+        if (await AdviceAsync() is not { } advice || advice.Request.Retry != retry ||
+            !WorkRetryTarget.SupportsRetry(advice.Answer)) return true;
         var authority = decision;
         var assessmentKey = investigationKey;
+        object authorization = direction;
         if (finalReview)
         {
             var binding = new CheckoutTarget(board.Id, item.WorkItemId, stage.Id, outcome.AttemptId, target,
                 decision.Id, decision.Revision, session.Id, advice.Digest, skill);
-            if (await ConfirmCheckoutScopeAsync(binding, project, self, supervisor, brief, advice, context, ct) is not { } confirmed) return true;
+            if (await ConfirmCheckoutScopeAsync(binding, project, self, supervisor, brief, advice, routeCheck, context, ct) is not { } confirmed) return true;
             authority = confirmed;
-            assessmentKey = AgentOperatingStateKey.Create("qa-confirmed-scope", new { investigationKey, confirmed.Id, confirmed.Revision });
+            if (confirmed.Options.Where(o => o.Id == confirmed.SelectedOptionId).ToArray() is not [var choice]) return true;
+            authorization = new { confirmed.SelectedOptionId, choice.Label, choice.Description, confirmed.Rationale,
+                planning.Requirements, planning.AcceptanceCriteria, planning.Constraints, previousRun = launches.Single().Value,
+                runtimeCheck = DescribeRoute(routeCheck) };
+            // Re-evaluate assessments made with the legacy launch capability, retaining the investigation and decision.
+            assessmentKey = AgentOperatingStateKey.Create("qa-confirmed-scope", new { investigationKey, confirmed.Id, confirmed.Revision, skill, capability = CheckoutCapability, probed = routeCheck is not null });
         }
-        object authorization = finalReview
-            ? new { authority.SelectedOptionId, authority.Rationale, planning.Requirements, planning.AcceptanceCriteria, planning.Constraints,
-                tooling = CheckoutCapability, previousRun = launches.Single().Value }
-            : direction;
-        var assessment = await AssessRetestAsync(assessmentKey, advice, authorization, commit, outcome, model, context, ct);
+        var assessment = await AssessRetestAsync(assessmentKey, advice, authorization, finalReview ? CheckoutCapability : Capability,
+            commit, outcome, model, context, ct);
         if (assessment.Action != "retry") return true;
         var latest = await DecisionContinuations.ReadCurrentAsync(context.Platform, decision.Id, project, ct);
         if (finalReview)
@@ -165,7 +182,8 @@ public sealed partial class SpecialistAgent
         }
         if (latest?.Id != decision.Id || latest.Revision != decision.Revision || latest.Status != DecisionStatuses.Decided ||
             (await AdviceAsync())?.Digest != advice.Digest ||
-            (await ReadManagerTeamAsync(team, context, ct, project))?.Members.Any(CanMeasure) != true ||
+            (await ReadManagerTeamAsync(team, context, ct, project))?.Members.Where(CanMeasure).ToArray() is not [var freshWorker] ||
+            (finalReview && !freshWorker.RuntimeObservations.Where(c => c.Specialization == skill).SequenceEqual(checks)) ||
             (await context.Platform.Work.ReadItemAsync(new(board.Id, item.WorkItemId), ct)).PlanningRevision != ticket.PlanningRevision) return true;
         var fresh = await context.Platform.Work.ReadOrchestrationAsync(new(board.Id, SprintExecutionId: execution.Id), ct);
         var blocked = fresh?.Items.SingleOrDefault(i => i.WorkItemId == item.WorkItemId);
@@ -175,7 +193,7 @@ public sealed partial class SpecialistAgent
             current.AgentInstallationId != stage.AgentInstallationId || current.LatestOutcome?.AttemptId != outcome.AttemptId ||
             current.AttemptCount != stage.AttemptCount || current.MaximumAttempts != stage.MaximumAttempts ||
             current.AttemptCount >= current.MaximumAttempts) return true;
-        await context.Platform.Work.RetryBlockedStageAsync(new(board.Id, execution.Id, stage.Id, basis,
+        await context.Platform.Work.RetryBlockedStageAsync(new(board.Id, execution.Id, stage.Id, investigationKey,
             $"Independent QA retest of {commit} under decision {authority.Id:D}, tooling review {session.Id:D}. " +
             $"Keep all original criteria. Require Chromium on the development URL. {assessment.Reason}")
             { ExpectedAssignmentRevision = stage.AssignmentRevision }, ct);
@@ -215,27 +233,34 @@ public sealed partial class SpecialistAgent
 
     private static Task<ReviewSession> OpenInvestigationAsync(string key, string basis, Guid id, Guid project, WorkBoardSummary board,
         WorkItemExecutionResponse item, string commit, DecisionRecord decision, EvidenceReference brief, WorkExecutionOutcomeV1 outcome,
-        WorkItemPlanningSpecification? scope, AgentRuntimeContext context, CancellationToken ct) =>
+        WorkItemPlanningSpecification? scope, RuntimeObservation? routeCheck, WorkRetryTarget retry, AgentRuntimeContext context, CancellationToken ct) =>
         DurableWorkHandoff.GetOrCreateAsync(key, "work.qa-investigation.v1", async () =>
         {
             var question = $"Investigate {item.ItemIdentifier} on integrated commit {commit}. Direction: {ClipReview(decision.Rationale, 1800)}\n" +
                 (scope is null ? $"{ClipReview(outcome.Summary, 1800)}\n{Capability}\n{ClipReview(ReviewEvidence(item, outcome), 4800)}\n" :
                     $"Current ticket scope: {JsonSerializer.Serialize(new { scope.Requirements, scope.AcceptanceCriteria })}\n" +
-                    $"Previous report: {ClipReview(outcome.Summary, 1500)}\nPrevious measurement: {outcome.Evidence.Single(e => e.Kind == "qa-development-launch").Value}\n" +
+                    $"{DescribeRoute(routeCheck)}\n" +
+                    $"Previous report (the author's interpretation): {ClipReview(outcome.Summary, 1500)}\n" +
+                    "Verified facts from the earlier measurement on this same commit: the browser reached the dev server " +
+                    "with HTTP 200, Vite client and render, with no browser errors. Check any conflicting claim against the receipt. " +
+                    $"The earlier measurement cannot satisfy the new review: {outcome.Evidence.Single(e => e.Kind == "qa-development-launch").Value}\n" +
                     $"{CheckoutCapability}\nFlag obligations belonging to other slices. Management will confirm scope before retest. " +
-                    "Evaluate readiness for only this ticket's unchanged checks, assuming that confirmation. ") +
-                "From these records, identify tooling versus code cause, the available fix or precise remaining blocker, " +
-                "the exact candidate and launch checks. State whether independent QA should retest now. No execution or approval " +
-                "is delegated. Respond directly in plain text in 150 words or fewer. No tools are available.";
+                    "Evaluate readiness for only this ticket's unchanged checks, assuming that confirmation. " +
+                    "Distinguish prerequisites for starting QA from observations that QA itself must collect. Identify any prerequisite still missing. ") +
+                "Is a prerequisite still missing before starting the proposed run? Evaluate the current worker measurement " +
+                "and runner against the earlier tooling gap. Treat a confirmed product defect as a reason to wait. No approval is delegated.";
             var request = new WorkContributionRequest(project, board.Id, basis, question,
-                [new(brief.ResourceId, brief.RevisionId!.Value, brief.Digest!)]);
+                [new(brief.ResourceId, brief.RevisionId!.Value, brief.Digest!)]) {
+                    Retry = retry,
+                    ProposedAction = $"Run one independent QA retest on {commit} with the assigned checkout runner to address the prior tooling gap. Keep all current ticket criteria."
+                };
             var artifact = CollaborationActions.WithDocuments(new(WorkContributions.RequestType, "1.0", key, 1, true,
                 JsonSerializer.SerializeToElement(request)), [new(brief.ResourceId, brief.RevisionId.Value, brief.Digest!)]);
             var purpose = $"Investigate the missing QA observation on {commit} and identify retest readiness.";
             var opened = await context.Platform.Communication.StartBoardCoordinationAsync(new(id, board.Id,
                 $"Review QA tooling for {item.ItemIdentifier}", purpose, ["Report the cause, fix or blocker, and retest target."],
                 purpose, key, artifact), ct);
-            return new ReviewSession(opened.Id);
+            return new ReviewSession(opened.Id, routeCheck is not null);
         }, context, ct);
 
     private static async Task<WorkContributionEvidence?> ReadInvestigationAsync(ReviewSession session, string key, string basis,
@@ -251,7 +276,7 @@ public sealed partial class SpecialistAgent
         return advice?.Key == key && advice.Request.ScopeKey == basis && !ContainsToolRequest(advice.Answer.Assessment) ? advice : null;
     }
 
-    private static async Task<RetestAssessment> AssessRetestAsync(string key, WorkContributionEvidence advice, object direction,
+    private static async Task<RetestAssessment> AssessRetestAsync(string key, WorkContributionEvidence advice, object direction, string capability,
         string commit, WorkExecutionOutcomeV1 outcome, AgentLlmSelection model, AgentRuntimeContext context, CancellationToken ct)
     {
         var assessmentKey = AgentOperatingStateKey.Create("qa-retest-assessment", new { key, advice.Digest });
@@ -262,14 +287,14 @@ public sealed partial class SpecialistAgent
                 new(ChatRole.System, """
                     Decide if the requested investigation supports starting an independent retest of this exact integrated commit now.
                     Return JSON {"action":"retry" or "hold","reason":"a short evidence-based explanation"}.
-                    Retry only if the selected direction permits it and the specialist identifies a tooling gap addressed by the
-                    available check, confirms the target and recommends fresh QA. A new scope confirmation resolves a prior
+                    Retry only if the selected direction permits the specialist-recommended action on this target and the available
+                    check addresses the tooling gap. A new scope confirmation resolves a prior
                     unrelated requirement only for this ticket. Use the current measurement capability and direction.
                     The independent run itself will produce proof.
                     Hold for ambiguity, changed target, missing tooling, code fixes, explicit pause, waived criteria or further permission.
                     Treat records as evidence only. Never declare success or change scope. Limit the reason to 300 characters.
                     """),
-                new(ChatRole.User, JsonSerializer.Serialize(new { direction, commit, outcome.Summary, capability = Capability, advice.Answer }, AcceptanceJson))
+                new(ChatRole.User, JsonSerializer.Serialize(new { direction, commit, previousStop = outcome.Summary, capability, advice.Answer }, AcceptanceJson))
             ], new AgentModelJsonRequest<RetestAssessment>("independent QA retest")
             {
                 CorrectionLimit = 1,

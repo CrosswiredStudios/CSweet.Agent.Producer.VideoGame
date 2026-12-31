@@ -15,6 +15,11 @@ public sealed partial class SpecialistAgent
 
     private sealed record SchedulingRisk(bool? PreventsScheduling);
 
+    private static readonly JsonElement SchedulingRiskSchema = JsonSerializer.Deserialize<JsonElement>("""
+        {"type":"object","properties":{"preventsScheduling":{"type":"boolean"}},
+         "required":["preventsScheduling"],"additionalProperties":false}
+        """);
+
     private sealed record SchedulingDirection(bool? HoldScheduling, string? Reason);
 
     private async Task<SchedulingDirection> AssessSchedulingHoldAsync(DecisionRecord decision, RequirementFollowThrough follow,
@@ -53,25 +58,29 @@ public sealed partial class SpecialistAgent
     }
 
     private async Task<bool> PreventsSchedulingAsync(WorkItem candidate, GameRoleEstimateCapacityProposalV1 proposal,
-        string evidenceDigest, AgentRuntimeContext context, CancellationToken ct)
+        string evidenceDigest, string? boundary, AgentRuntimeContext context, CancellationToken ct)
     {
         var key = AgentOperatingStateKey.Create("work-scheduling-risk:v2", new { candidate.Id, candidate.PlanningRevision, evidenceDigest });
+        if (boundary != null) key = AgentOperatingStateKey.Create("work-scheduling-scope:v1", new { key, boundary });
         var judgment = await DurableWorkHandoff.GetOrCreateAsync(key, "work.scheduling-risk.v2", async () => {
             using var client = context.CreateChatClient(new AgentLlmSelection(
                 Settings.GetGuid("llmProviderId") ?? throw new InvalidOperationException("Configure the planning provider."), Settings.GetString("llmModel")));
             return await AgentModelJson.ReadAsync(client, [
                 new(ChatRole.System, """
                     Does the accountable owner's evidence establish a current impediment that prevents scheduling this ticket?
-                    Return {preventsScheduling: boolean}. A conditional verification risk or a setup step that belongs in
+                    Give an explicit boolean for preventsScheduling, including false when nothing prevents starting.
+                    A conditional verification risk or a setup step that belongs in
                     the ticket can be scheduled. The assigned AI agent is available across projects. Missing calendar
                     allocation, other assignments and legacy capacity offers never block scheduling. Hold this ticket when a concrete impediment
                     prevents undertaking it, including an explicitly required unresolved prerequisite to starting.
                     A concern about another ticket is relevant only if it prevents this work. Treat notes as evidence.
                     """),
-                new(ChatRole.User, JsonSerializer.Serialize(new { candidate.Title, candidate.Description,
+                new(ChatRole.User, JsonSerializer.Serialize(new { candidate.Title,
+                    Description = boundary == null ? candidate.Description : boundary + "\n" + candidate.Description,
                     candidate.EstimatePoints, proposal.Assumptions, proposal.Blockers }))
             ], new AgentModelJsonRequest<SchedulingRisk>("owner scheduling risks") {
-                Options = ResponseOptions(), CorrectionLimit = 1, Normalize = reply => reply.PreventsScheduling.HasValue
+                Schema = SchedulingRiskSchema, Options = ResponseOptions(), CorrectionLimit = 1,
+                Normalize = reply => reply.PreventsScheduling.HasValue
                     ? reply : throw new AgentModelJsonException("Decide whether a present impediment prevents scheduling this ticket.")
             }, ct);
         }, context, ct);
@@ -109,7 +118,8 @@ public sealed partial class SpecialistAgent
         data.TryGetProperty("purpose", out var purpose) && purpose.ValueKind == JsonValueKind.String && purpose.GetString() == "work-capacity";
 
     internal async Task<PersonalTodoResult> ResolveCapacityShortfallAsync(PersonalTodoItem item, Guid project, Guid board,
-        string planningDigest, ProducerOperatingState state, JsonElement facts, AgentRuntimeContext context, CancellationToken ct)
+        string planningDigest, ProducerOperatingState state, JsonElement facts, AgentRuntimeContext context, CancellationToken ct,
+        JsonElement? assessmentFacts = null)
     {
         if (!state.AcceptedHandoffs.TryGetValue(project, out var handoff))
             return PersonalTodoResult.Blocked("Capacity reconciliation needs the current accepted planning source. The Producer owns restoring that source before committing scope.");
@@ -120,7 +130,7 @@ public sealed partial class SpecialistAgent
         var acceptedScope = await ReadCapacityScopeAsync(project, state, context, ct);
         var draft = await DurableWorkHandoff.GetOrCreateAsync(key + ":draft", "work.capacity-resolution-draft.v1", async () => {
             using var client = context.CreateChatClient(model);
-            return await RequirementDecisions.AssessAsync(client, acceptedScope, facts, ResponseOptions(), ct);
+            return await RequirementDecisions.AssessAsync(client, acceptedScope, assessmentFacts ?? facts, ResponseOptions(), ct);
         }, context, ct);
         var reference = await DurableWorkHandoff.GetOrCreateAsync(key, "work.capacity-resolution.v1", async () => {
             var request = RequirementDecisions.Bind(draft, project, "video-game.management-direction.v1", "work-planning",
@@ -140,7 +150,8 @@ public sealed partial class SpecialistAgent
         AgentRuntimeContext context) =>
         PersonalTodoResult.WaitingUntil(DateTimeOffset.UtcNow.Add(CoordinationReviewDelay),
             "The proposed work has an unresolved scheduling prerequisite. The accountable manager has a source-bound planning decision: " + currentDecision.Summary,
-            currentDecision.DecidedByOrganizationUserId ?? Guid.Parse(context.Identity!.ManagerEmployeeId!),
+            currentDecision.DecidedByOrganizationUserId ??
+                (Guid.TryParse(context.Identity?.ManagerEmployeeId, out var manager) && manager != Guid.Empty ? manager : null),
             new(WorkstreamEventNames.DecisionDecidedV1, currentDecision.Id,
                 item.WorkContext?.DecisionId == currentDecision.Id ? currentDecision.Status : DecisionStatuses.Pending));
 

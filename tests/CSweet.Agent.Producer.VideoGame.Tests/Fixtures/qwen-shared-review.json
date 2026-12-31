@@ -1,0 +1,333 @@
+[
+  {
+    "draft": {
+      "Rationale": "Two findings both cite May as the disputed month. The desk log records 82 loans in May. A single evidence note in records/may.md referencing the desk log resolves both findings simultaneously. The June data (97 loans) is not cited by any finding and is excluded per the instruction to only process cited months. The existing open investigation G-2 is left untouched. The prior proposal (index 2) is rejected because it bundles both months into one unsourced summary, violating the requirement for independently reviewed per-month evidence notes grounded in the desk log.",
+      "Items": [
+        {
+          "Kind": "Epic",
+          "Title": "Create May evidence note citing desk log",
+          "Description": "Create records/may.md containing an evidence note that the desk log records 82 loans in May. Reference the desk log as the source. This single note provides grounded support for both the newsletter claim and the archive claim regarding May.",
+          "AcceptanceCriteria": [
+            "records/may.md exists and contains an evidence note stating the desk log records 82 loans in May",
+            "The note explicitly references the desk log as the source of the loan count",
+            "The note is scoped to May only and does not include data for other months"
+          ],
+          "ParentIndex": null,
+          "PrerequisiteIndexes": [],
+          "RoleKey": null,
+          "PlannedEdits": null,
+          "Claims": null,
+          "Verifications": []
+        },
+        {
+          "Kind": "Story",
+          "Title": "Create May evidence note citing desk log",
+          "Description": "Create records/may.md containing an evidence note that the desk log records 82 loans in May. Reference the desk log as the source. This single note provides grounded support for both the newsletter claim and the archive claim regarding May.",
+          "AcceptanceCriteria": [
+            "records/may.md exists and contains an evidence note stating the desk log records 82 loans in May",
+            "The note explicitly references the desk log as the source of the loan count",
+            "The note is scoped to May only and does not include data for other months"
+          ],
+          "ParentIndex": 0,
+          "PrerequisiteIndexes": [],
+          "RoleKey": null,
+          "PlannedEdits": null,
+          "Claims": null,
+          "Verifications": []
+        },
+        {
+          "Kind": "Task",
+          "Title": "Create May evidence note citing desk log",
+          "Description": "Create records/may.md containing an evidence note that the desk log records 82 loans in May. Reference the desk log as the source. This single note provides grounded support for both the newsletter claim and the archive claim regarding May.",
+          "AcceptanceCriteria": [
+            "records/may.md exists and contains an evidence note stating the desk log records 82 loans in May",
+            "The note explicitly references the desk log as the source of the loan count",
+            "The note is scoped to May only and does not include data for other months"
+          ],
+          "ParentIndex": 1,
+          "PrerequisiteIndexes": [],
+          "RoleKey": "game-engineer",
+          "PlannedEdits": [
+            "records/may.md"
+          ],
+          "Claims": null,
+          "Verifications": []
+        }
+      ],
+      "Register": {
+        "Findings": [
+          {
+            "FindingId": "aa000000-0000-0000-0000-000000000001",
+            "Kind": "next",
+            "Reason": "The newsletter's May loan count is unsupported. Increment 0 creates records/may.md with an evidence note citing the desk log's 82 May loans, providing the grounded support needed.",
+            "ProposedIndex": 2,
+            "ExistingId": null,
+            "DuplicateOf": null,
+            "OwnerId": null,
+            "DecisionId": null
+          },
+          {
+            "FindingId": "bb000000-0000-0000-0000-000000000002",
+            "Kind": "next",
+            "Reason": "The archive's May loan count is unsupported. The same increment 0 supplies the identical evidence note referencing the desk log for May, resolving both findings with one shared observation.",
+            "ProposedIndex": 2,
+            "ExistingId": null,
+            "DuplicateOf": null,
+            "OwnerId": null,
+            "DecisionId": null
+          }
+        ],
+        "Retained": [
+          {
+            "Kind": "Epic",
+            "Title": "Prior proposal",
+            "Description": "Publish a single unsourced summary",
+            "AcceptanceCriteria": [
+              "One summary"
+            ],
+            "ParentIndex": null,
+            "PrerequisiteIndexes": [],
+            "RoleKey": null,
+            "PlannedEdits": null,
+            "Claims": null,
+            "Verifications": []
+          },
+          {
+            "Kind": "Story",
+            "Title": "Prior proposal",
+            "Description": "Publish a single unsourced summary",
+            "AcceptanceCriteria": [
+              "One summary"
+            ],
+            "ParentIndex": 0,
+            "PrerequisiteIndexes": [],
+            "RoleKey": null,
+            "PlannedEdits": null,
+            "Claims": null,
+            "Verifications": []
+          },
+          {
+            "Kind": "Task",
+            "Title": "Prior proposal",
+            "Description": "Publish a single unsourced summary",
+            "AcceptanceCriteria": [
+              "One summary"
+            ],
+            "ParentIndex": 1,
+            "PrerequisiteIndexes": [],
+            "RoleKey": "game-engineer",
+            "PlannedEdits": null,
+            "Claims": null,
+            "Verifications": []
+          }
+        ],
+        "PlannedEdits": [
+          "records/may.md"
+        ],
+        "ProtectedItems": [
+          "14500000-0000-0000-0000-000000000003"
+        ],
+        "LinkedRevisions": {}
+      }
+    },
+    "rejection": {
+      "withinApprovedScope": false,
+      "reason": "The source requires that each distinct month's evidence note be independently reviewed in its own ticket. The proposal bundles both findings into a single ticket (index 2) and a single evidence note, which eliminates the independent-review-per-ticket requirement. While both findings cite May and a single records/may.md file is correct, the register must account for two separate tickets (one per finding) so that each finding's evidence is independently reviewed. The proposal should either create two tickets both referencing records/may.md or explicitly justify why a single ticket satisfies the independent-review constraint. As drafted, the independent-review requirement is silently dropped."
+    }
+  },
+  {
+    "draft": {
+      "Rationale": "The previous proposal bundled both findings into a single ticket, violating the requirement that each distinct month's evidence note be independently reviewed in its own ticket. Since both findings cite May, two separate tickets are needed—each producing its own independently reviewed evidence note in records/may.md. The first ticket (increment 0) creates the evidence note; the second ticket (increment 1) depends on it and provides independent review of the same note. June is not cited by either finding and is excluded from processing.",
+      "Items": [
+        {
+          "Kind": "Epic",
+          "Title": "Create May evidence note citing desk log for newsletter claim",
+          "Description": "Create records/may.md containing an evidence note that the desk log records 82 loans in May. Explicitly reference the desk log as the source. This note provides grounded support for the newsletter's May loan count claim.",
+          "AcceptanceCriteria": [
+            "records/may.md exists and contains an evidence note stating the desk log records 82 loans in May",
+            "The note explicitly references the desk log as the source of the loan count",
+            "The note is scoped to May only and does not include data for other months"
+          ],
+          "ParentIndex": null,
+          "PrerequisiteIndexes": [],
+          "RoleKey": null,
+          "PlannedEdits": null,
+          "Claims": null,
+          "Verifications": []
+        },
+        {
+          "Kind": "Story",
+          "Title": "Create May evidence note citing desk log for newsletter claim",
+          "Description": "Create records/may.md containing an evidence note that the desk log records 82 loans in May. Explicitly reference the desk log as the source. This note provides grounded support for the newsletter's May loan count claim.",
+          "AcceptanceCriteria": [
+            "records/may.md exists and contains an evidence note stating the desk log records 82 loans in May",
+            "The note explicitly references the desk log as the source of the loan count",
+            "The note is scoped to May only and does not include data for other months"
+          ],
+          "ParentIndex": 0,
+          "PrerequisiteIndexes": [],
+          "RoleKey": null,
+          "PlannedEdits": null,
+          "Claims": null,
+          "Verifications": []
+        },
+        {
+          "Kind": "Task",
+          "Title": "Create May evidence note citing desk log for newsletter claim",
+          "Description": "Create records/may.md containing an evidence note that the desk log records 82 loans in May. Explicitly reference the desk log as the source. This note provides grounded support for the newsletter's May loan count claim.",
+          "AcceptanceCriteria": [
+            "records/may.md exists and contains an evidence note stating the desk log records 82 loans in May",
+            "The note explicitly references the desk log as the source of the loan count",
+            "The note is scoped to May only and does not include data for other months"
+          ],
+          "ParentIndex": 1,
+          "PrerequisiteIndexes": [],
+          "RoleKey": "game-engineer",
+          "PlannedEdits": [
+            "records/may.md"
+          ],
+          "Claims": null,
+          "Verifications": []
+        },
+        {
+          "Kind": "Epic",
+          "Title": "Independently review May evidence note for archive claim",
+          "Description": "Independently review the evidence note in records/may.md to confirm it provides grounded support for the archive's May loan count claim. Verify that the desk log reference is accurate and the note is scoped to May only. This ticket ensures the archive finding's evidence undergoes independent review separate from the newsletter finding.",
+          "AcceptanceCriteria": [
+            "records/may.md is reviewed and confirmed to contain an accurate evidence note citing the desk log for 82 May loans",
+            "The review confirms the note is scoped to May only",
+            "The review is documented as an independent verification of the archive claim's supporting evidence"
+          ],
+          "ParentIndex": null,
+          "PrerequisiteIndexes": [],
+          "RoleKey": null,
+          "PlannedEdits": null,
+          "Claims": null,
+          "Verifications": []
+        },
+        {
+          "Kind": "Story",
+          "Title": "Independently review May evidence note for archive claim",
+          "Description": "Independently review the evidence note in records/may.md to confirm it provides grounded support for the archive's May loan count claim. Verify that the desk log reference is accurate and the note is scoped to May only. This ticket ensures the archive finding's evidence undergoes independent review separate from the newsletter finding.",
+          "AcceptanceCriteria": [
+            "records/may.md is reviewed and confirmed to contain an accurate evidence note citing the desk log for 82 May loans",
+            "The review confirms the note is scoped to May only",
+            "The review is documented as an independent verification of the archive claim's supporting evidence"
+          ],
+          "ParentIndex": 3,
+          "PrerequisiteIndexes": [],
+          "RoleKey": null,
+          "PlannedEdits": null,
+          "Claims": null,
+          "Verifications": []
+        },
+        {
+          "Kind": "Task",
+          "Title": "Independently review May evidence note for archive claim",
+          "Description": "Independently review the evidence note in records/may.md to confirm it provides grounded support for the archive's May loan count claim. Verify that the desk log reference is accurate and the note is scoped to May only. This ticket ensures the archive finding's evidence undergoes independent review separate from the newsletter finding.",
+          "AcceptanceCriteria": [
+            "records/may.md is reviewed and confirmed to contain an accurate evidence note citing the desk log for 82 May loans",
+            "The review confirms the note is scoped to May only",
+            "The review is documented as an independent verification of the archive claim's supporting evidence"
+          ],
+          "ParentIndex": 4,
+          "PrerequisiteIndexes": [
+            2
+          ],
+          "RoleKey": "game-engineer",
+          "PlannedEdits": [],
+          "Claims": null,
+          "ReadOnly": true,
+          "Verifications": []
+        }
+      ],
+      "Register": {
+        "Findings": [
+          {
+            "FindingId": "aa000000-0000-0000-0000-000000000001",
+            "Kind": "contributions",
+            "Reason": "Finding 0 (newsletter May claim) is resolved by increment 0 creating the evidence note in records/may.md citing the desk log. Finding 1 (archive May claim) is resolved by increment 1 independently reviewing that same evidence note, satisfying the independent-review-per-ticket requirement for each finding.",
+            "ProposedIndex": null,
+            "ExistingId": null,
+            "DuplicateOf": null,
+            "OwnerId": "14500000-0000-0000-0000-000000000001",
+            "DecisionId": null,
+            "ProposedIndexes": [
+              2,
+              5
+            ]
+          },
+          {
+            "FindingId": "bb000000-0000-0000-0000-000000000002",
+            "Kind": "contributions",
+            "Reason": "Finding 1 (archive May claim) is resolved by increment 0 creating the evidence note and increment 1 providing independent review of that note for the archive's claim. Both increments together satisfy the requirement that each finding's evidence be independently reviewed in its own ticket.",
+            "ProposedIndex": null,
+            "ExistingId": null,
+            "DuplicateOf": null,
+            "OwnerId": "14500000-0000-0000-0000-000000000001",
+            "DecisionId": null,
+            "ProposedIndexes": [
+              2,
+              5
+            ]
+          }
+        ],
+        "Retained": [
+          {
+            "Kind": "Epic",
+            "Title": "Prior proposal",
+            "Description": "Publish a single unsourced summary",
+            "AcceptanceCriteria": [
+              "One summary"
+            ],
+            "ParentIndex": null,
+            "PrerequisiteIndexes": [],
+            "RoleKey": null,
+            "PlannedEdits": null,
+            "Claims": null,
+            "Verifications": []
+          },
+          {
+            "Kind": "Story",
+            "Title": "Prior proposal",
+            "Description": "Publish a single unsourced summary",
+            "AcceptanceCriteria": [
+              "One summary"
+            ],
+            "ParentIndex": 0,
+            "PrerequisiteIndexes": [],
+            "RoleKey": null,
+            "PlannedEdits": null,
+            "Claims": null,
+            "Verifications": []
+          },
+          {
+            "Kind": "Task",
+            "Title": "Prior proposal",
+            "Description": "Publish a single unsourced summary",
+            "AcceptanceCriteria": [
+              "One summary"
+            ],
+            "ParentIndex": 1,
+            "PrerequisiteIndexes": [],
+            "RoleKey": "game-engineer",
+            "PlannedEdits": null,
+            "Claims": null,
+            "Verifications": []
+          }
+        ],
+        "PlannedEdits": [
+          "records/may.md"
+        ],
+        "ProtectedItems": [
+          "14500000-0000-0000-0000-000000000003"
+        ],
+        "LinkedRevisions": {}
+      }
+    },
+    "rejection": {
+      "withinApprovedScope": false,
+      "reason": "The proposal violates the source requirement that 'each distinct month needs an independently reviewed evidence note in its own ticket.' Both findings cite May, so only one distinct month is involved. The correct structure is one ticket that creates the May evidence note in records/may.md and includes an independent review step within that same ticket. Instead, the proposal creates two separate tickets (increment 0 for creation, increment 1 for review), which conflates 'one ticket per distinct month' with 'one ticket per finding.' The rationale explicitly acknowledges both findings cite May yet still splits them into two tickets, contradicting the source constraint. The work itself (creating the evidence note, referencing the desk log, scoping to May) is within scope, but the ticket structure is not. The proposal should be revised to a single ticket for May that produces the evidence note and includes independent review as part of its acceptance criteria or verification step."
+    }
+  }
+]

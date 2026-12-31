@@ -1,6 +1,6 @@
-# Producer 6.50.0
+# Producer 6.50.1
 
-[Version 6.50.0](releases/6.50.0.md) uses SDK 5.80.0 for shared ticket discussions and recovery within existing permissions.
+[Version 6.50.1](releases/6.50.1.md) reviews assignment coverage with SDK 5.84.0.
 
 [Version 6.49.0](releases/6.49.0.md) Review incremental plans with SDK 5.79.0. Check available work types, retain prior work and reconcile interrupted publication.
 

@@ -18,6 +18,7 @@ internal sealed class BrickstormFixture
     public List<WorkSprint> Sprints { get; } = [];
     public List<StartBoardCoordinationRequest> Requests { get; } = [];
     public Dictionary<string, AgentCoordinationSession> AcceptedSessions { get; } = [];
+    internal IReadOnlyDictionary<string,AgentOperatingStateResponse> States { get; }
 
     public BrickstormFixture(bool loseFirstRetryResponse = false, string failure = SpecialistFailure, string stoppedStatus = "Blocked", bool acceptedCycle = false)
     {
@@ -43,6 +44,7 @@ internal sealed class BrickstormFixture
             PlanningCycles = new Dictionary<Guid, ProducerPlanningCycleState> {
                 [project] = new(project, boardId, team, fingerprint, acceptedCycle ? packageId : null, null, null, null, null, acceptedCycle ? "accepted" : null, DateTimeOffset.UtcNow) } };
         var states = new Dictionary<string, AgentOperatingStateResponse>();
+        States = states;
         AgentOperatingStateResponse Save(AgentOperatingStateWriteRequest request)
         {
             var previous = states.GetValueOrDefault(request.StateKey);

@@ -78,6 +78,7 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase, IPerson
             if (request.Transcript.Any(t => t.SpeakerOrganizationUserId == request.Self.OrganizationUserId &&
                 t.Artifact?.Type == WorkContributions.RequestType && (t.Artifact.Key.StartsWith("review-advice:", StringComparison.Ordinal) ||
                     t.Artifact.Key.StartsWith("qa-investigation:", StringComparison.Ordinal) ||
+                    t.Artifact.Payload.Deserialize<WorkContributionRequest>(AcceptanceJson)?.Retry is { } retry && retry.IsValid() ||
                     t.Artifact.Key.StartsWith("retained:", StringComparison.Ordinal))))
             {
                 var result = await WorkContributions.ReceiveAsync(request, context, cancellationToken);
@@ -1241,8 +1242,11 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase, IPerson
             if (advance.Complete && ownershipFailure is not null)
                 return PersonalTodoResult.RetryLater("Final acceptance needs a completed scope-ownership review: " + ownershipFailure);
             if (advance.Complete && hasPlanningFollowUps)
+            {
+                await CommissionUnassignedChecksAsync(cycle, handoff, context, cancellationToken);
                 return PersonalTodoResult.WaitingUntil(DateTimeOffset.UtcNow.Add(CoordinationReviewDelay),
                     "Open planning checks need recorded evidence and follow-through before final product acceptance.");
+            }
             if (advance.Complete) return await ReconcileFinalProductAsync(cycle,handoff,ownership!,context,cancellationToken);
             if (advance.Waiting is not null) return PersonalTodoResult.WaitingUntil(
                 DateTimeOffset.UtcNow.Add(advance.OwnNextStep ? OwnNextStepDelay : CoordinationReviewDelay), advance.Waiting, null, advance.Dependency);
@@ -1511,6 +1515,7 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase, IPerson
                         SchedulingWait + string.Join(" ", held), capacityDirection.DecidedByOrganizationUserId);
             }
         }
+        var boundaries = await EstimateBoundariesAsync(candidates, boardId, context, cancellationToken);
         var planningRevision = candidates.Max(x => x.PlanningRevision);
         var roleProposals = new List<(AgentCoordinationSession? Session, AgentCoordinationParticipant Author, EstimateProposalEvidence Evidence,
             GameRoleEstimateCapacityProposalV1 Proposal)>();
@@ -1524,7 +1529,7 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase, IPerson
             if (teammate is null)
                 return PersonalTodoResult.WaitingUntil(DateTimeOffset.UtcNow.Add(CoordinationReviewDelay), $"The selected {role} installation is no longer on the current roster.");
             var (requestFingerprint, requestPayload) = EstimateRequest(boardId, teamId, sequence, planningRevision,
-                planningDigest, role, installationId, group, capacityDirection);
+                planningDigest, role, installationId, group, capacityDirection, boundaries);
             if(installationId?.ToString()==context.InstallationId)
             {
                 var payload=requestPayload;
@@ -1642,7 +1647,8 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase, IPerson
             var owner = roleProposals.Single(p => p.Author.AgentInstallationId == assigned.AgentInstallationId &&
                 p.Proposal.RoleKey == assigned.Requirements!.RequiredRoleKey);
             if (owner.Proposal.Blockers.Count > 0 &&
-                await PreventsSchedulingAsync(candidate, owner.Proposal, owner.Evidence.Digest, context, cancellationToken))
+                await PreventsSchedulingAsync(candidate, owner.Proposal, owner.Evidence.Digest,
+                    boundaries.GetValueOrDefault(candidate.Id), context, cancellationToken))
                 continue;
             schedulable.Add(candidate);
         }
@@ -1657,7 +1663,18 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase, IPerson
                 return await ResolveCapacityShortfallAsync(item, workstreamId, boardId, planningDigest,
                     planningState.Payload, JsonSerializer.SerializeToElement(new { candidates = candidates.Select(c => new { c.Id, c.Title, c.EstimatePoints }),
                         assignedAgents = roleProposals.Select(p => new { p.Author, p.Proposal.Assumptions, p.Proposal.Blockers,
-                            sourceSession = p.Session?.Id, sourceDigest = p.Evidence.Digest }) }), context, cancellationToken);
+                            sourceSession = p.Session?.Id, sourceDigest = p.Evidence.Digest }) }), context, cancellationToken,
+                    // Keep identities in the decision receipt. Present the owner evidence
+                    // alongside the affected assignments in reproducible order.
+                    JsonSerializer.SerializeToElement(new {
+                        assessments = roleProposals.Select(p => new {
+                            work = candidates.Where(c => p.Proposal.Estimates.Any(e => e.WorkItemId == c.Id))
+                                .Select(c => new { c.Title, c.EstimatePoints, scope = boundaries.GetValueOrDefault(c.Id) })
+                                .OrderBy(c => c.Title, StringComparer.Ordinal).ThenBy(c => c.EstimatePoints)
+                                .ThenBy(c => c.scope, StringComparer.Ordinal),
+                            p.Proposal.Assumptions, p.Proposal.Blockers
+                        }).OrderBy(a => JsonSerializer.Serialize(a), StringComparer.Ordinal)
+                    }));
             return await WaitForSprintStaffingAsync(workstreamId, boardId, teamId, plannedSprint, actual,
                 draft, gaps.Concat(gapsBeforeEstimation).ToArray(), context, cancellationToken);
         }

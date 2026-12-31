@@ -10,7 +10,7 @@ public sealed partial class SpecialistAgent
     // The source planner explicitly returned no repair binding. Replaying that same
     // decision cannot add a missing deliverable. Re-read the rejection and current plan.
     private async Task<PersonalTodoResult> RefineUnboundCorrectionAsync(WorkDeliveryPlanResponse plan,
-        WorkDeliveryCorrection correction, AgentRuntimeContext context, CancellationToken ct)
+        WorkDeliveryCorrection correction, PersonalTodoItem item, AgentRuntimeContext context, CancellationToken ct)
     {
         var rejected = plan.Executions.SingleOrDefault(e => e.Id == correction.ExecutionId);
         var findings = plan.Findings.Where(f => correction.FindingIds.Contains(f.Id) &&
@@ -115,7 +115,7 @@ public sealed partial class SpecialistAgent
                     "Verify staffing, estimates and dependencies of the approved addition. Keep the finding open for independent review.",
                     WorkPriorities.High, new(WorkstreamId: plan.WorkstreamId, TeamId: team, BoardId: correction.BoardId,
                         SourceFingerprint: digest), context, ct, estimateScope: PendingSprintCandidates(board.Items, sprints));
-            }, StillCurrentAsync, findings.OrderBy(f => f.Id).Select(f => new RefinementFinding(f.Id, f.Summary)).ToArray());
+            }, StillCurrentAsync, findings.OrderBy(f => f.Id).Select(f => new RefinementFinding(f.Id, f.Summary)).ToArray(), item);
         return published ?? result;
     }
 }

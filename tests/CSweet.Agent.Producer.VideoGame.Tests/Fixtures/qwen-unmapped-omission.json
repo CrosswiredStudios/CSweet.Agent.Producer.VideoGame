@@ -1,0 +1,13 @@
+{
+  "reason": "The draft covers only the May loan count and omits the June count (97 loans) and the increase calculation (15 loans) required by the approved source. The task description, acceptance criteria, and review criteria all reference only May. The approved source explicitly states '82 loans in May and 97 loans in June' and requires citing the desk log. The draft must be expanded to cover all material results: the May count, the June count, the increase, and the desk log citation.",
+  "withinApprovedScope": true,
+  "results": [
+    {
+      "statement": "records/loans.md contains the May loan count (82) and June loan count (97) from the desk log, cites the desk log as the source, and calculates the increase from May to June (15 loans).",
+      "sourceIndexes": [0, 1, 2],
+      "assignmentIndexes": [2],
+      "separateReview": false
+    }
+  ],
+  "waiting": []
+}

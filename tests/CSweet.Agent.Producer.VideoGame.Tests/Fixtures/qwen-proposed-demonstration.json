@@ -1,0 +1,29 @@
+{
+  "reason": "Request changes. The source requires two linked results: the Technical Director records the engine, language and library selection, and the desktop Chromium build uses that selected stack in a browser-playable fixed 2D arcade view. The completed Research work is the existing delivery for the selection record, so no duplicate assignment is needed for that part. The new executable Task is due now for the build result and should depend on the recorded selection. However, the Task description also asserts an unsourced behavior requirement that input must change the rendered scene. That is a plausible arcade design assumption rather than a requirement established by the approved source. The build can be approved against the sourced result: the selected stack runs in desktop Chromium and presents the browser-playable fixed 2D arcade view. Remove the input-driven scene-change requirement unless a separate source establishes it.",
+  "materialGaps": [
+    {
+      "sourceIndex": 0,
+      "correction": "In the executable Task, keep the requirement limited to the source: the selected stack must run in desktop Chromium as a browser-playable fixed 2D arcade view. Remove the assertion that input must change the rendered scene as a sourced fact, or treat it only as optional demonstration method if it is clearly not presented as an approved requirement."
+    }
+  ],
+  "withinApprovedScope": false,
+  "results": [
+    {
+      "statement": "The Technical Director records the engine, language and library selection. This existing completed Research work delivers that record and is preserved without a duplicate assignment.",
+      "sourceIndexes": [0],
+      "assignmentIndexes": [],
+      "separateReview": false,
+      "existingIndexes": [0],
+      "proofIndexes": []
+    },
+    {
+      "statement": "A desktop Chromium build uses the recorded stack and presents a browser-playable fixed 2D arcade view. This new executable Task depends on the completed selection record but delivers the missing build result under one independent verdict.",
+      "sourceIndexes": [0],
+      "assignmentIndexes": [2],
+      "separateReview": true,
+      "existingIndexes": [],
+      "proofIndexes": []
+    }
+  ],
+  "waiting": []
+}

@@ -7,9 +7,10 @@ namespace CSweet.Agent.Producer.VideoGame.Tests;
 public sealed class CapacityPlanningTests
 {
     [Theory]
-    [InlineData(null)]
-    [InlineData(0)]
-    public async Task UnknownOrUnavailableCapacityGetsOneGroundedDecisionAndRetainsTheOwningTask(int? capacity)
+    [InlineData(null, true)]
+    [InlineData(0, true)]
+    [InlineData(0, false)]
+    public async Task UnknownOrUnavailableCapacityGetsOneGroundedDecisionAndRetainsTheOwningTask(int? capacity, bool reportingManager)
     {
         var project = Guid.NewGuid(); var board = Guid.NewGuid(); var employee = Guid.NewGuid(); var manager = Guid.NewGuid();
         var now = DateTimeOffset.UtcNow;
@@ -45,7 +46,7 @@ public sealed class CapacityPlanningTests
             })
             .RegisterCapability<ReadDecisionRequest, IReadOnlyList<DecisionRecord>>(PlatformCapabilities.DecisionRead,
                 (_, _) => Task.FromResult<IReadOnlyList<DecisionRecord>>([decision!]));
-        var context = runtime.CreateContext(identity: new(employee.ToString(), "Owner", null, null, null, [], null, manager.ToString(), "Manager"));
+        var context = runtime.CreateContext(identity: new(employee.ToString(), "Owner", null, null, null, [], null, reportingManager ? manager.ToString() : null, "Manager"));
         var agent = new SpecialistAgent();
         await agent.ExecuteCapabilityAsync(new(Guid.NewGuid(), AgentConfigurationCapabilities.Update, JsonSerializer.SerializeToElement(new UpdateAgentConfigurationRequest(
             new Dictionary<string, JsonElement> { ["llmProviderId"] = JsonSerializer.SerializeToElement(Guid.NewGuid()), ["llmModel"] = JsonSerializer.SerializeToElement("test") }))), context, default);

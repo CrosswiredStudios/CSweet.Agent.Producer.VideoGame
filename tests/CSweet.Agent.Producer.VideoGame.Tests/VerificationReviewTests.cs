@@ -87,6 +87,7 @@ public sealed class VerificationReviewTests
                     var answer = await client.GetResponseAsync(messages, new ChatOptions { ResponseFormat = ChatResponseFormat.Json,
                         MaxOutputTokens = 8192, Instructions = r.TryGetProperty("instructions", out var s) ? s.GetString() : null }, deadline.Token);
                     text = answer.Text;
+                    await LiveJudgmentTrace.RecordAsync("measurement",calls,r,text);
                 }
                 return JsonSerializer.SerializeToElement(new { role = "assistant", text });
             });
