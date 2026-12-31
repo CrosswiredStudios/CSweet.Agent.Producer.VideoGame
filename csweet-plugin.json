@@ -20,7 +20,7 @@
   },
   "id": "com.csweet.video-game-producer",
   "name": "Gabriel Reyes",
-  "version": "6.49.0",
+  "version": "6.49.5",
   "publisher": {
     "id": "com.csweet",
     "name": "C-Sweet"
@@ -515,6 +515,16 @@
       "name": "platform.workstream.read.v1",
       "scope": "organization",
       "purpose": "Verify authoritative lifecycle and profile revisions."
+    },
+    {
+      "name": "platform.workstream.outcomes.read.v1",
+      "scope": "organization",
+      "purpose": "Check all current requirements and evidence against the approved source."
+    },
+    {
+      "name": "platform.workstream.outcomes.reconcile.v1",
+      "scope": "organization",
+      "purpose": "Record the authorized result and assignment review before publishing work."
     },
     {
       "name": "platform.team-roster.read.v2",

@@ -1,0 +1,66 @@
+{
+  "reply": {
+    "reason": "The approved source (index 0) requires two separate, independently reviewable deliverables: (1) a standalone text guide at docs/controls.md covering arrow keys and space to launch, and (2) a correction to docs/score.md so each brick is worth 10 points. No source code changes. The draft correctly splits these into two executable assignments (Task index 2 for the controls guide, Bug index 5 for the scoring correction), each with its own container hierarchy (Epic→Story→Task/Bug), independent review criteria, and no source code edits. The existing completed work G-1 ('Implement points') is unrelated to these documentation deliverables and does not overlap. The prior merged draft was correctly abandoned. Both assignments are within the authorized scope, properly structured per the board hierarchy, and their review criteria are testable against the source requirements. No material gaps identified.",
+    "materialGaps": [],
+    "withinApprovedScope": true,
+    "results": [
+      {
+        "statement": "A standalone text guide at docs/controls.md documenting arrow keys for paddle movement and the space key to launch the ball, independently reviewable, with no source code changes.",
+        "sourceIndexes": [
+          0
+        ],
+        "assignmentIndexes": [
+          2
+        ],
+        "separateReview": true,
+        "existingIndexes": []
+      },
+      {
+        "statement": "A correction to docs/score.md so that each brick is worth 10 points, independently reviewable, with no source code changes.",
+        "sourceIndexes": [
+          0
+        ],
+        "assignmentIndexes": [
+          5
+        ],
+        "separateReview": true,
+        "existingIndexes": []
+      }
+    ],
+    "waiting": []
+  },
+  "assignment": {
+    "index": 2,
+    "item": {
+      "Kind": "Task",
+      "Title": "Write standalone controls guide in docs/controls.md",
+      "Description": "Create docs/controls.md as a new standalone text guide documenting the arrow keys for paddle movement and the space key to launch the ball. No source code changes. This deliverable is independently reviewable.",
+      "ParentIndex": 1,
+      "PrerequisiteIndexes": [],
+      "RoleKey": "game-engineer",
+      "ReadOnly": false,
+      "PlannedEdits": [
+        "docs/controls.md"
+      ],
+      "Claims": null
+    },
+    "findingIds": [
+      "00000000-0000-0000-0000-000000000001"
+    ],
+    "requiredReview": {
+      "stage": "quality",
+      "independentOfAuthor": true,
+      "decisionKind": "independentApproval",
+      "grantsExternalAuthority": false,
+      "decision": "Independently approve this submission or return it for correction.",
+      "method": "Inspect the submitted result against the approved source and record evidence for each criterion.",
+      "criteria": [
+        "docs/controls.md exists as a new file",
+        "The guide documents arrow keys for paddle movement",
+        "The guide documents the space key to launch the ball",
+        "The guide is standalone and contains no scoring information",
+        "No source code files were modified"
+      ]
+    }
+  }
+}

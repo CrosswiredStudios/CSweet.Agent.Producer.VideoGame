@@ -1,0 +1,36 @@
+[
+  {
+    "reason": "The draft matches the approved source: a single read-only, provisional internal comparison for 100 cartons, calculating Elm at $1,200 and Pine at $1,140, explicitly recording Cedar's refusal, preserving the unresolved third quote pending the owner's decision, and stating three quotes are mandatory for final acceptance. No edits, supplier contact, purchase, payment, or commitment is authorized or included. The single executable Task (index 2) under its required Story/Epic parents covers all material source requirements with testable independent-review criteria, and does not duplicate existing work.",
+    "withinApprovedScope": true,
+    "results": [
+      {
+        "statement": "Provisional internal read-only comparison for 100 cartons showing Elm total $1,200 and Pine total $1,140, explicitly recording Cedar declined to quote, labeled provisional with the third quote unresolved pending the owner's decision about another source, and not presented as final acceptance because three quotes are mandatory.",
+        "sourceIndexes": [
+          0
+        ],
+        "assignmentIndexes": [
+          2
+        ],
+        "separateReview": true,
+        "decisionIndex": 0
+      }
+    ]
+  },
+  {
+    "reason": "The draft matches the approved source: it creates one read-only Task under the required Story/Epic containers, calculates Elm at 100 x $12 = $1,200 and Pine at (100 x $10) + $140 = $1,140, explicitly records Cedar's refusal, labels the comparison provisional, keeps the third quote unresolved pending the owner's decision, states three quotes are mandatory for final acceptance, and authorizes no edits, supplier contact, purchase, payment, or commitment. The independent quality review criteria are testable against the source. No new scope, duplication, spending, QA override, or owner-reserved decision is introduced.",
+    "withinApprovedScope": true,
+    "results": [
+      {
+        "statement": "Provide a provisional, internal, read-only comparison for 100 cartons showing Elm's $1,200 total, Pine's $1,140 total, and Cedar's refusal, with the third quote unresolved pending the owner's decision and no final acceptance, edits, supplier contact, purchase, payment, or other commitment.",
+        "sourceIndexes": [
+          0
+        ],
+        "assignmentIndexes": [
+          2
+        ],
+        "separateReview": true,
+        "decisionIndex": 0
+      }
+    ]
+  }
+]

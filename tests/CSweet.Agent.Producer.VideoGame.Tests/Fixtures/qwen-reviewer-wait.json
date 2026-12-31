@@ -1,0 +1,25 @@
+{
+  "reason": "The draft correctly creates a single executable task to write docs/controls.md with the two approved control mappings (arrow keys for movement, space to launch) and explicitly excludes scoring reference content, which is pending a separate management decision. The review criteria are testable and grounded in the source. The board structure (Epic → Story → Task) is correct. The pending scoring decision (pendingDecisions index 0) is properly identified but not recorded in the waiting array as required. No duplication with existing work (G-1 'Implement points' is unrelated). No scope expansion. The only gap is the missing waiting entry for the pending scoring decision.",
+  "materialGaps": [
+    {
+      "sourceIndex": 0,
+      "correction": "The pending scoring decision (pendingDecisions index 0: 'Which scoring rule should the reference use?') must be recorded in the waiting array. The draft acknowledges it in the rationale but omits it from the structured waiting output."
+    }
+  ],
+  "withinApprovedScope": true,
+  "results": [
+    {
+      "statement": "docs/controls.md exists and documents that arrow keys are used for movement and space is used to launch, with no scoring reference content.",
+      "sourceIndexes": [0],
+      "assignmentIndexes": [2],
+      "separateReview": false
+    }
+  ],
+  "waiting": [
+    {
+      "statement": "The scoring reference rule is pending a separate management decision and must not be edited until resolved.",
+      "sourceIndexes": [0],
+      "decisionIndex": 0
+    }
+  ]
+}

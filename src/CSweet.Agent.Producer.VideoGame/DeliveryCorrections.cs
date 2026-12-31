@@ -146,7 +146,7 @@ public sealed partial class SpecialistAgent
             return PersonalTodoResult.Completed("The planning decision is already recorded. The current delivery plan owns evidence review.");
         if (plan.Status == "Active" && retained is { Status: "NeedsPlanning", FollowUpPlanId: null, SourceItemId: null } &&
             retained.SourceItemIds is not { Count: > 0 } && retained.RemediationTaskIds is not { Count: > 0 })
-            return await RefineUnboundCorrectionAsync(plan, retained, context, ct);
+            return await RefineUnboundCorrectionAsync(plan, retained, item, context, ct);
         await ReconcileDeliveryCorrectionAsync(project,context,ct);
         var current=(await ReadProjectDeliveryHistoryAsync(project,context,ct)).SelectMany(p=>p.Corrections).Single(c=>c.Id==id);
         return current.Status=="Completed"||current.FollowUpPlanId.HasValue?PersonalTodoResult.Completed("Corrective work is durably owned by its successor plan and ordinary sprint preparation."):

@@ -1,0 +1,21 @@
+{
+  "reason": "Source 0 carries two criteria: the Technical Director's record of the engine, language and library selection, and a desktop Chromium build that uses that recorded stack in a browser-playable fixed 2D arcade view. The first criterion is already delivered by the completed Research work (existing index 0), so it is coverage rather than missing work and must not be reopened for a second verdict; it is also the prerequisite the new build must honor unchanged. The second criterion is unverified and unmet, which is exactly the stated finding. The single draft task under game-engineer delivers that missing result: its criterion reproduces the required outcome (selected stack, browser-playable, fixed 2D arcade view, desktop Chromium) and adds nothing to the required result. The build log and the dated observation of input changing the rendered scene are the means of demonstrating and independently verifying that outcome, not an extra deliverable, a new approver or a reviewer-input requirement, so they stay inside the one authorized verdict. 'runs' is an operationalization of the source's 'browser-playable ... view' and does not weaken or alter the outcome; 'fixed 2D arcade view' is carried through unchanged. No newTerms assertion about existing product behavior is made, the completed research is preserved rather than re-proved, there is no duplicate or competing assignment, no spending or QA override, and pendingDecisions is empty so nothing is reserved. The only correction needed is on the containers: both the Epic and the Story repeat the executable task's acceptance criterion verbatim, which risks a container verdict standing in for the executable delivery, so they should state organizing intent instead of the build outcome. Within approved scope.",
+  "materialGaps": [
+    {
+      "sourceIndex": 0,
+      "correction": "The Epic (draft index 0) and the Story (draft index 1) both restate the executable acceptance criterion 'The selected stack runs a browser-playable fixed 2D arcade view in desktop Chromium.' Containers organize work and take no verdict, so leave that outcome testable only on the executable task: reword the Epic and Story descriptions/acceptance criteria to state their organizing purpose (carrying the recorded stack selection through to a verifiable playable build) without asserting or duplicating the build outcome as a container criterion."
+    }
+  ],
+  "withinApprovedScope": true,
+  "results": [
+    {
+      "statement": "A desktop Chromium build of the fixed 2D arcade view is playable in the browser on the engine, language and library selection already recorded by the completed research, and that recorded selection is used unchanged. The stack record itself is already delivered by the completed research work and is linked here only so author and reviewer can confirm the build honors it; no second verdict is due on that predecessor.",
+      "sourceIndexes": [0],
+      "assignmentIndexes": [2],
+      "separateReview": false,
+      "existingIndexes": [0],
+      "proofIndexes": []
+    }
+  ],
+  "waiting": []
+}

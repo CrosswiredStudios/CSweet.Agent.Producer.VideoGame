@@ -1,4 +1,6 @@
-# Producer 6.49.0
+# Producer 6.49.5
+
+[Version 6.49.5](releases/6.49.5.md) reviews assignment coverage with SDK 5.84.0.
 
 [Version 6.49.0](releases/6.49.0.md) Review incremental plans with SDK 5.79.0. Check available work types, retain prior work and reconcile interrupted publication.
 

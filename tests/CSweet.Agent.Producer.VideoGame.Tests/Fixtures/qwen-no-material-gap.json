@@ -1,0 +1,47 @@
+[
+  {
+    "materialGaps": [
+      "The approved source requires 'Each distinct month needs an independently reviewed evidence note in its own ticket.' The draft merges both findings (newsletter and archive, both citing May) into a single task (index 2) with a single review. While both findings cite the same month and the same evidence note is appropriate, the source's requirement for independent review per distinct month is satisfied by the single review on the single May ticket. However, the draft's rationale explicitly states 'A single evidence note in records/may.md grounded in the desk log resolves both findings simultaneously,' which is consistent with the source's 'once per cited month' instruction. No material gap on this point.",
+      "No material gaps identified. The draft correctly identifies May as the only cited month, excludes June, references the desk log, targets records/may.md, and provides appropriate review criteria."
+    ],
+    "reason": "The draft correctly processes only the cited month (May), excludes June as uncited, creates the evidence note in records/may.md referencing the desk log's 82 loans, and provides independent review criteria. The source requires one evidence note per distinct cited month with independent review; since both findings cite only May, a single ticket with a single independent review satisfies the requirement. The board structure (Epic → Story → Task) is correct. The existing work G-1 is preserved. No scope expansion, no duplicate assignments, no reserved decisions overridden.",
+    "withinApprovedScope": true,
+    "results": [
+      {
+        "statement": "records/may.md contains an evidence note stating that the desk log records 82 loans in May, with the desk log explicitly referenced as the authoritative source, scoped to May only.",
+        "sourceIndexes": [
+          0
+        ],
+        "assignmentIndexes": [
+          2
+        ],
+        "separateReview": false,
+        "existingIndexes": [],
+        "proofIndexes": []
+      }
+    ],
+    "waiting": []
+  },
+  {
+    "materialGaps": [
+      "The approved source requires 'Each distinct month needs an independently reviewed evidence note in its own ticket.' The draft merges both findings into a single ticket (index 2) with one review, violating the per-ticket independent review requirement. The source mandates separate tickets per distinct month, each with its own independent review. Correction: While only May is cited, the draft must acknowledge that the single-ticket approach is correct for May (one distinct month = one ticket), but the review must be independently scoped to the May evidence note alone. The current single-ticket approach is actually consistent with the source since only one month is cited, so this is not a gap per se — however, the draft's rationale conflates the two findings into one ticket without explicitly addressing the 'independently reviewed' requirement as applied to the single cited month."
+    ],
+    "reason": "The approved source requires that each distinct cited month receive an independently reviewed evidence note in its own ticket. Both the newsletter and archive cite May only, so May is the single distinct cited month. The draft correctly creates one ticket for May (records/may.md) and correctly excludes June (not cited). The 'once per cited month' instruction is satisfied by a single May ticket. The 'independently reviewed' requirement is satisfied by the quality-stage independent review on that ticket. The acceptance criteria are testable and grounded in the source. The draft is within scope and covers both findings through one ticket, which is consistent with the source's per-month (not per-finding) ticketing rule. No material gaps exist — the draft correctly interprets the source.",
+    "withinApprovedScope": true,
+    "results": [
+      {
+        "statement": "records/may.md contains an evidence note stating that the desk log records 82 loans in May, explicitly references the desk log as the authoritative source, and is scoped to May only.",
+        "sourceIndexes": [
+          0
+        ],
+        "assignmentIndexes": [
+          2
+        ],
+        "separateReview": false,
+        "existingIndexes": [],
+        "proofIndexes": []
+      }
+    ],
+    "waiting": []
+  }
+]

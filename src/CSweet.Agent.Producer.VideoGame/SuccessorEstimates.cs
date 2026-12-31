@@ -33,6 +33,7 @@ public sealed partial class SpecialistAgent
         if (candidates.Count == 0) return;
         var roster = await ReadManagerTeamAsync(cycle.TeamId, context, token, cycle.WorkstreamId);
         if (roster == null) return;
+        var boundaries = await EstimateBoundariesAsync(candidates, cycle.BoardId, context, token);
         var sequence = PlanningSprintSequence(sprints);
         var revision = candidates.Max(t => t.PlanningRevision);
         foreach (var group in candidates.GroupBy(t => (Role: PrimaryExecutionAssignment(t)!.Requirements!.RequiredRoleKey,
@@ -44,14 +45,44 @@ public sealed partial class SpecialistAgent
             if (owner is not { IsAvailable: true, RuntimeEligibility: "Eligible" } ||
                 group.Any(t => PrimaryExecutionAssignment(t)!.OrganizationUserId.ToString() != owner.EmployeeId)) continue;
             var request = EstimateRequest(cycle.BoardId, cycle.TeamId, sequence, revision, digest,
-                role, installation, group, null);
+                role, installation, group, null, boundaries);
             await RequestEstimateAsync(owner, cycle.BoardId, role, request.Fingerprint, request.Payload, context, token);
         }
     }
 
+    // A source can describe several results. Only carry the assignment's own
+    // interpretation and the distinction between it and a reserved decision.
+    // The original criteria and every dependency still travel unchanged.
+    private static async Task<IReadOnlyDictionary<Guid,string>> EstimateBoundariesAsync(
+        IEnumerable<WorkItem> candidates, Guid board, AgentRuntimeContext context, CancellationToken token)
+    {
+        var boundaries = new Dictionary<Guid,string>();
+        if (!Guid.TryParse(context.Identity?.EmployeeId, out var manager)) return boundaries;
+        var groups = candidates.Where(c => c.ProposalProvenance != null && RefinementPublication.ReadGroup(c.Planning) != null)
+            .GroupBy(c => (c.ProposalProvenance!.CoordinationSessionId, c.ProposalProvenance.ArtifactDigest));
+        foreach (var group in groups)
+        {
+            var publication = await ReadPublicationAsync(group.First().ProposalProvenance!, board, manager, context, token);
+            if (publication?.ReviewKey is not { } key) continue;
+            var review = await context.Platform.ReadOperatingStateAsync<ReviewedScope>(key, token);
+            if (review?.Payload is not { WithinApprovedScope: true, Results: { } results })
+                throw new InvalidOperationException("Reconcile the retained review before estimating its assignments.");
+            var reserved = results.Where(r => r.AwaitingDecision != null).SelectMany(r => r.OutcomeKeys).ToHashSet();
+            foreach (var item in group.Where(c => publication.ItemIds.Contains(c.Id)))
+            {
+                var assigned = results.Where(r => r.ProposalItemKeys.Contains(item.ProposalProvenance!.ProposalItemKey)).ToArray();
+                if (!assigned.Any(r => r.OutcomeKeys.Any(reserved.Contains))) continue;
+                boundaries.Add(item.Id, "Assigned at review: " + string.Join(" ", assigned.Select(r => r.Statement)) +
+                    " A separate result from the same source was reserved for a decision. Assess prerequisites for the assigned result only. " +
+                    "Keep any actual dependency on that decision. The review grants no permission to act.");
+            }
+        }
+        return boundaries;
+    }
+
     private static (string Fingerprint, JsonElement Payload) EstimateRequest(Guid boardId, Guid teamId, int sequence,
         long planningRevision, string planningDigest, string role, Guid? installationId,
-        IEnumerable<WorkItem> group, DecisionRecord? capacityDirection)
+        IEnumerable<WorkItem> group, DecisionRecord? capacityDirection, IReadOnlyDictionary<Guid,string> boundaries)
     {
         var effortBasis = ProducerPolicyFingerprint.Digest(JsonSerializer.Serialize(new {
             boardId, role, installationId, sequence, teamId,
@@ -61,11 +92,17 @@ public sealed partial class SpecialistAgent
                     author.SelectionEvidence!.ProfileDefinitionDigest, author.SelectionEvidence.MatchedSpecializationKeys };
             })
         }));
+        var scoped = group.OrderBy(x => x.Id).Where(x => boundaries.ContainsKey(x.Id))
+            .Select(x => new { x.Id, scope = boundaries[x.Id] }).ToArray();
+        if (scoped.Length > 0)
+            effortBasis = ProducerPolicyFingerprint.Digest(JsonSerializer.Serialize(new { effortBasis, scoped }));
         var requestFingerprint = ProducerPolicyFingerprint.Digest(JsonSerializer.Serialize(new { boardId, role, installationId,
             sequence, planningRevision, planningDigest, effortBasis, contract = WorkPlanningJudgments.AssessmentContract,
             direction = capacityDirection is null ? null : new { capacityDirection.Id, capacityDirection.Revision, capacityDirection.Status },
             items = group.OrderBy(x => x.Id).Select(x => new { x.Id, x.PlanningRevision }) }));
-        var estimationCandidates = group.Select(ToSprintCandidate).OrderBy(x => x.WorkItemId).ToList();
+        var estimationCandidates = group.Select(ToSprintCandidate).Select(c =>
+            boundaries.TryGetValue(c.WorkItemId, out var scope) ? c with { Constraints = [.. c.Constraints, scope] } : c)
+            .OrderBy(x => x.WorkItemId).ToList();
         var estimateRequest = new GameRoleEstimateCapacityRequestV1(boardId, role,
             planningRevision, planningDigest, estimationCandidates, requestFingerprint);
         var requestPayload = CapacityEstimatePayload(estimateRequest, capacityDirection, effortBasis);

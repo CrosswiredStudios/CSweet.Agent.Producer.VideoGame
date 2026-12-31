@@ -8,6 +8,12 @@ public sealed partial class SpecialistAgent
 {
     private const string CheckoutDecision = "video-game.qa-checkout-retest.v1";
     private const string RetestOption = "retest-current-scope";
+    private static string DescribeRoute(RuntimeObservation? observation) => observation is { Available: true }
+        ? $"Current assigned worker observation #{observation.Revision}: its checkout runner opened a fresh loopback " +
+          "HTTP server in Chromium and verified a unique page response. Browser routing to a local server is available. " +
+          "This preflight used no project files. QA must still run the exact candidate and verify all criteria together."
+        : "There is no current worker observation. Advertised tooling and historical receipts are not current measurements.";
+
     private const string CheckoutCapability = "The assigned QA installation now offers vite-clean-checkout-v2. " +
         "One request binds the source commit, separate vanilla-ts scratch scaffold, clean npm install --ignore-scripts, " +
         "tracked lockfile hashes, npm run build to dist/index.html, npm run preview HTTP response and npm run dev " +
@@ -59,7 +65,8 @@ public sealed partial class SpecialistAgent
     }
 
     private static async Task<DecisionRecord?> ConfirmCheckoutScopeAsync(CheckoutTarget target, Guid project, Guid self,
-        Guid supervisor, EvidenceReference brief, WorkContributionEvidence advice, AgentRuntimeContext context, CancellationToken ct)
+        Guid supervisor, EvidenceReference brief, WorkContributionEvidence advice, RuntimeObservation? routeCheck,
+        AgentRuntimeContext context, CancellationToken ct)
     {
         var decisions = await context.Platform.ReadDecisionsAsync(new(WorkstreamId: project), ct);
         var existing = decisions.Where(d => CheckoutBinding(d) is { } b &&
@@ -74,7 +81,7 @@ public sealed partial class SpecialistAgent
                     new("hold", "Hold the attempt", "Keep the ticket stopped while scope, tooling or evidence remains unresolved.")],
                 "hold", [brief, new("board", target.BoardId, null, null, "work-board", "Active")],
                 null, "The remaining QA budget is limited. No retry without a confirmed scope and an independent tooling assessment.",
-                null, key, JsonSerializer.SerializeToElement(new { contract = CheckoutDecision, target, capability = CheckoutCapability,
+                null, key, JsonSerializer.SerializeToElement(new { contract = CheckoutDecision, target, capability = CheckoutCapability, runtimeCheck = DescribeRoute(routeCheck),
                     assessment = ClipReview(advice.Answer.Assessment, 2000), advice.Answer.EvidenceNeeded, advice.Answer.ProposedChange
                 }, JsonSerializerOptions.Web)), ct);
             return null;

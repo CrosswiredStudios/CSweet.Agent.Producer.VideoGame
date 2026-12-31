@@ -16,7 +16,7 @@ public sealed partial class SpecialistAgent
     private static string EvidenceHeading(string check) => $"Evidence to collect: {check}\n\n";
 
     private static bool IsPlanningFollowUp(WorkIssueCaseResponse issue) =>
-        issue.ObligationKey.StartsWith(PlanningFollowUpPrefix, StringComparison.Ordinal);
+        WorkObligation.IsPlanningFollowUp(issue.ObligationKey);
 
     internal static IReadOnlyList<WorkIssueUpdate> PlanFollowUpTracking(IReadOnlyList<PlanningFollowUp> followUps,
         GameTechnicalDeliveryProposalV1 proposal, WorkApprovedSource source, WorkBoardDetail board, WorkIssueDirectory directory)
@@ -38,7 +38,8 @@ public sealed partial class SpecialistAgent
             var check = tracked.GetValueOrDefault(key);
             var scope = check?.ScopeKeys ?? previous!.ScopeKeys;
             var detail = check is null ? previous!.Detail : EvidenceHeading(check.Check) + $"Review basis: {string.Join("\n", check.Evidence)}";
-            var links = EvidenceWork(board, scope).Select(item => new WorkIssueLink("WorkItem", item.Id)).ToArray();
+            var links = EvidenceWork(board, scope).Select(item => check == null
+                ? new WorkIssueLink("WorkItem", item.Id) : WorkObligation.Link(item.Id, check.Check)).ToArray();
             if (previous is not null && previous.AccountableEmployeeId == board.Board.ManagerOrganizationUserId &&
                 previous.Detail == detail && scope.Order().SequenceEqual(previous.ScopeKeys.Order()) &&
                 links.All(previous.Links.Contains)) continue;
@@ -123,21 +124,38 @@ public sealed partial class SpecialistAgent
                     }], context, ct);
             }
             else if (issue.Phase != "AwaitingDecision" && issue.NextAction != AdditionalEvidenceAction &&
-                (issue.ScopeKeys.Count == 0 || work.Count > 0 && work.All(w => w.Status is "Done" or "Completed")))
-            {
-                // Use the normal reviewed publication flow to add only the missing evidence work.
-                await RefineRemainingApprovedWorkAsync(cycle, handoff, issue.ObligationKey,
-                    $"Plan the missing evidence for this open check, within the approved scope: {issue.Statement}\n{issue.Detail}",
-                    context, ct, async itemIds =>
-                    {
-                        await SaveFollowUpsAsync(cycle.BoardId, source, [new(issue.ObligationKey, issue.Statement, issue.Detail, issue.ScopeKeys) {
-                            IssueId = issue.Id, ExpectedRevision = issue.Revision, Phase = "AwaitingEvidence",
-                            NextAction = AdditionalEvidenceAction, Links = itemIds.Select(id => new WorkIssueLink("WorkItem", id)).ToArray()
-                        }], context, ct);
-                    });
-            }
+                work.Count > 0 && work.All(w => w.Status is "Done" or "Completed"))
+                await CommissionEvidenceAsync(cycle, handoff, source, issue, context, ct);
         }
         return stillOpen > 0;
+    }
+
+    // Absence of a related task is not a request to expand the current increment.
+    // Re-read unresolved checks at the end of the roadmap, including after a restart.
+    private async Task CommissionUnassignedChecksAsync(GameProductionPlanningCycleV1 cycle, ProducerAcceptedHandoff handoff,
+        AgentRuntimeContext context, CancellationToken ct)
+    {
+        var source = new WorkApprovedSource(handoff.ArtifactId, handoff.AcceptedRevisionId, handoff.RevisionDigest);
+        var directory = await context.Platform.Issues.ReadAllAsync(cycle.BoardId, true, ct);
+        foreach (var issue in directory.Issues.Where(i => IsPlanningFollowUp(i) && i.Source == source &&
+            i.Status == "Open" && i.Phase == "Working" && i.ScopeKeys.Count == 0 &&
+            i.NextAction != AdditionalEvidenceAction && !i.Links.Any(l => l.Kind is "Decision" or "WorkItem")))
+            await CommissionEvidenceAsync(cycle, handoff, source, issue, context, ct);
+    }
+
+    private async Task CommissionEvidenceAsync(GameProductionPlanningCycleV1 cycle, ProducerAcceptedHandoff handoff,
+        WorkApprovedSource source, WorkIssueCaseResponse issue, AgentRuntimeContext context, CancellationToken ct)
+    {
+        // Use the normal reviewed publication flow to add only the missing evidence work.
+        await RefineRemainingApprovedWorkAsync(cycle, handoff, issue.ObligationKey,
+            $"Plan the missing evidence for this open check, within the approved scope: {issue.Statement}\n{issue.Detail}",
+            context, ct, async itemIds =>
+            {
+                await SaveFollowUpsAsync(cycle.BoardId, source, [new(issue.ObligationKey, issue.Statement, issue.Detail, issue.ScopeKeys) {
+                    IssueId = issue.Id, ExpectedRevision = issue.Revision, Phase = "AwaitingEvidence",
+                    NextAction = AdditionalEvidenceAction, Links = itemIds.Select(id => new WorkIssueLink("WorkItem", id)).ToArray()
+                }], context, ct);
+            });
     }
 
     private const string AdditionalEvidenceAction = "Review the results of the added evidence-gathering work.";

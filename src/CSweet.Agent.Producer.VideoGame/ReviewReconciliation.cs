@@ -9,7 +9,7 @@ namespace CSweet.Agent.Producer.VideoGame;
 public sealed partial class SpecialistAgent
 {
     private const string ReviewDecision = "review-reconciliation.v1";
-    private sealed record ReviewSession(Guid Id);
+    private sealed record ReviewSession(Guid Id, bool RequiresRuntimeCheck = false);
     private sealed record ReviewTarget(Guid BoardId, Guid ItemId, Guid StageId, Guid AttemptId,
         long AssignmentRevision, string Commit, Guid? PriorDirection, long? PriorRevision);
 
