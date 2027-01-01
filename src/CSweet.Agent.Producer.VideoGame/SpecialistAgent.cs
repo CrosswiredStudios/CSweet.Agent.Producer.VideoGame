@@ -1669,7 +1669,7 @@ public sealed partial class SpecialistAgent : VideoGameManagerAgentBase, IPerson
                     JsonSerializer.SerializeToElement(new {
                         assessments = roleProposals.Select(p => new {
                             work = candidates.Where(c => p.Proposal.Estimates.Any(e => e.WorkItemId == c.Id))
-                                .Select(c => new { c.Title, c.EstimatePoints, scope = boundaries.GetValueOrDefault(c.Id) })
+                                .Select(c => new { c.Title, c.EstimatePoints, scope = boundaries.GetValueOrDefault(c.Id)?.Assignment })
                                 .OrderBy(c => c.Title, StringComparer.Ordinal).ThenBy(c => c.EstimatePoints)
                                 .ThenBy(c => c.scope, StringComparer.Ordinal),
                             p.Proposal.Assumptions, p.Proposal.Blockers
