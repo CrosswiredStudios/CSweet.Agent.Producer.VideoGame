@@ -50,13 +50,19 @@ public sealed partial class SpecialistAgent
         }
     }
 
-    // A source can describe several results. Only carry the assignment's own
-    // interpretation and the distinction between it and a reserved decision.
-    // The original criteria and every dependency still travel unchanged.
-    private static async Task<IReadOnlyDictionary<Guid,string>> EstimateBoundariesAsync(
+    // Only the manager needs the other results to interpret a reported hold.
+    // The estimator's scope and effort fingerprint remain assignment-specific.
+    private sealed record EstimateBoundary(string[] AssignedResults, string[] ReservedAtReview)
+    {
+        public string Assignment => "Assigned at review: " + string.Join(" ", AssignedResults) +
+            " A separate result from the same source was reserved for a decision. Assess prerequisites for the assigned result only. " +
+            "Keep any actual dependency on that decision. The review grants no permission to act.";
+    }
+
+    private static async Task<IReadOnlyDictionary<Guid,EstimateBoundary>> EstimateBoundariesAsync(
         IEnumerable<WorkItem> candidates, Guid board, AgentRuntimeContext context, CancellationToken token)
     {
-        var boundaries = new Dictionary<Guid,string>();
+        var boundaries = new Dictionary<Guid,EstimateBoundary>();
         if (!Guid.TryParse(context.Identity?.EmployeeId, out var manager)) return boundaries;
         var groups = candidates.Where(c => c.ProposalProvenance != null && RefinementPublication.ReadGroup(c.Planning) != null)
             .GroupBy(c => (c.ProposalProvenance!.CoordinationSessionId, c.ProposalProvenance.ArtifactDigest));
@@ -67,14 +73,15 @@ public sealed partial class SpecialistAgent
             var review = await context.Platform.ReadOperatingStateAsync<ReviewedScope>(key, token);
             if (review?.Payload is not { WithinApprovedScope: true, Results: { } results })
                 throw new InvalidOperationException("Reconcile the retained review before estimating its assignments.");
-            var reserved = results.Where(r => r.AwaitingDecision != null).SelectMany(r => r.OutcomeKeys).ToHashSet();
+            var reserved = results.Where(r => r.AwaitingDecision != null).ToArray();
             foreach (var item in group.Where(c => publication.ItemIds.Contains(c.Id)))
             {
                 var assigned = results.Where(r => r.ProposalItemKeys.Contains(item.ProposalProvenance!.ProposalItemKey)).ToArray();
-                if (!assigned.Any(r => r.OutcomeKeys.Any(reserved.Contains))) continue;
-                boundaries.Add(item.Id, "Assigned at review: " + string.Join(" ", assigned.Select(r => r.Statement)) +
-                    " A separate result from the same source was reserved for a decision. Assess prerequisites for the assigned result only. " +
-                    "Keep any actual dependency on that decision. The review grants no permission to act.");
+                var sources = assigned.SelectMany(r => r.OutcomeKeys).ToHashSet();
+                var related = reserved.Where(r => r.OutcomeKeys.Any(sources.Contains))
+                    .Select(r => r.Statement).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+                if (related.Length == 0) continue;
+                boundaries.Add(item.Id, new EstimateBoundary(assigned.Select(r => r.Statement).ToArray(), related));
             }
         }
         return boundaries;
@@ -82,7 +89,7 @@ public sealed partial class SpecialistAgent
 
     private static (string Fingerprint, JsonElement Payload) EstimateRequest(Guid boardId, Guid teamId, int sequence,
         long planningRevision, string planningDigest, string role, Guid? installationId,
-        IEnumerable<WorkItem> group, DecisionRecord? capacityDirection, IReadOnlyDictionary<Guid,string> boundaries)
+        IEnumerable<WorkItem> group, DecisionRecord? capacityDirection, IReadOnlyDictionary<Guid,EstimateBoundary> boundaries)
     {
         var effortBasis = ProducerPolicyFingerprint.Digest(JsonSerializer.Serialize(new {
             boardId, role, installationId, sequence, teamId,
@@ -93,7 +100,7 @@ public sealed partial class SpecialistAgent
             })
         }));
         var scoped = group.OrderBy(x => x.Id).Where(x => boundaries.ContainsKey(x.Id))
-            .Select(x => new { x.Id, scope = boundaries[x.Id] }).ToArray();
+            .Select(x => new { x.Id, scope = boundaries[x.Id].Assignment }).ToArray();
         if (scoped.Length > 0)
             effortBasis = ProducerPolicyFingerprint.Digest(JsonSerializer.Serialize(new { effortBasis, scoped }));
         var requestFingerprint = ProducerPolicyFingerprint.Digest(JsonSerializer.Serialize(new { boardId, role, installationId,
@@ -101,7 +108,7 @@ public sealed partial class SpecialistAgent
             direction = capacityDirection is null ? null : new { capacityDirection.Id, capacityDirection.Revision, capacityDirection.Status },
             items = group.OrderBy(x => x.Id).Select(x => new { x.Id, x.PlanningRevision }) }));
         var estimationCandidates = group.Select(ToSprintCandidate).Select(c =>
-            boundaries.TryGetValue(c.WorkItemId, out var scope) ? c with { Constraints = [.. c.Constraints, scope] } : c)
+            boundaries.TryGetValue(c.WorkItemId, out var scope) ? c with { Constraints = [.. c.Constraints, scope.Assignment] } : c)
             .OrderBy(x => x.WorkItemId).ToList();
         var estimateRequest = new GameRoleEstimateCapacityRequestV1(boardId, role,
             planningRevision, planningDigest, estimationCandidates, requestFingerprint);

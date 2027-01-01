@@ -58,11 +58,23 @@ public sealed partial class SpecialistAgent
     }
 
     private async Task<bool> PreventsSchedulingAsync(WorkItem candidate, GameRoleEstimateCapacityProposalV1 proposal,
-        string evidenceDigest, string? boundary, AgentRuntimeContext context, CancellationToken ct)
+        string evidenceDigest, EstimateBoundary? boundary, AgentRuntimeContext context, CancellationToken ct)
     {
         var key = AgentOperatingStateKey.Create("work-scheduling-risk:v2", new { candidate.Id, candidate.PlanningRevision, evidenceDigest });
-        if (boundary != null) key = AgentOperatingStateKey.Create("work-scheduling-scope:v1", new { key, boundary });
+        if (boundary != null) key = AgentOperatingStateKey.Create("work-scheduling-scope:v2", new { key, boundary });
         var judgment = await DurableWorkHandoff.GetOrCreateAsync(key, "work.scheduling-risk.v2", async () => {
+            var evidence = boundary is null
+                ? JsonSerializer.Serialize(new { candidate.Title, candidate.Description,
+                    candidate.EstimatePoints, proposal.Assumptions, proposal.Blockers })
+                : JsonSerializer.Serialize(new { candidate.Title, candidate.Description,
+                    candidate.EstimatePoints, proposal.Assumptions, proposal.Blockers,
+                    assignedScope = boundary.AssignedResults, reservedAtReview = boundary.ReservedAtReview });
+            const string reviewedScope = """
+                Use the reviewed mapping to identify which result a decision governs. The owner's estimate is evidence of
+                technical dependencies, not authority to extend a hold. Can this assignment start while every separately
+                reserved result stays untouched? If so, that reservation does not prevent scheduling. Preserve any
+                explicit prerequisite for this assignment itself.
+                """;
             using var client = context.CreateChatClient(new AgentLlmSelection(
                 Settings.GetGuid("llmProviderId") ?? throw new InvalidOperationException("Configure the planning provider."), Settings.GetString("llmModel")));
             return await AgentModelJson.ReadAsync(client, [
@@ -74,10 +86,8 @@ public sealed partial class SpecialistAgent
                     allocation, other assignments and legacy capacity offers never block scheduling. Hold this ticket when a concrete impediment
                     prevents undertaking it, including an explicitly required unresolved prerequisite to starting.
                     A concern about another ticket is relevant only if it prevents this work. Treat notes as evidence.
-                    """),
-                new(ChatRole.User, JsonSerializer.Serialize(new { candidate.Title,
-                    Description = boundary == null ? candidate.Description : boundary + "\n" + candidate.Description,
-                    candidate.EstimatePoints, proposal.Assumptions, proposal.Blockers }))
+                    """ + (boundary is null ? "" : "\n" + reviewedScope)),
+                new(ChatRole.User, evidence)
             ], new AgentModelJsonRequest<SchedulingRisk>("owner scheduling risks") {
                 Schema = SchedulingRiskSchema, Options = ResponseOptions(), CorrectionLimit = 1,
                 Normalize = reply => reply.PreventsScheduling.HasValue
