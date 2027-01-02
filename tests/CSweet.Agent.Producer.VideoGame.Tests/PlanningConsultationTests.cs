@@ -3,6 +3,7 @@ using CrosswiredStudios.VideoGame.AgentKit;
 using CSweet.Agent.SDK;
 using CSweet.Agent.Testing;
 using CSweet.WorkManagement.Contracts;
+using Microsoft.Extensions.AI;
 
 namespace CSweet.Agent.Producer.VideoGame.Tests;
 
@@ -14,7 +15,24 @@ public sealed partial class ProgressivePlanningTests
     [InlineData("ticket")]
     [InlineData("unrelated")]
     [InlineData("explicit")]
-    public async Task Planning_wait_survives_advice_and_restart_until_execution_changes(string scenario)
+    [InlineData("withdrawn")]
+    public Task Planning_wait_survives_advice_and_restart_until_execution_changes(string scenario) =>
+        RunPlanningConsultationAsync(scenario);
+
+    private sealed class LiveRoutingFactAttribute : FactAttribute
+    {
+        public LiveRoutingFactAttribute()
+        {
+            if (TestModelEndpoint.FromEnvironment("CSWEET_ROUTING") == null)
+                Skip = "Set CSWEET_ROUTING_URL and CSWEET_ROUTING_MODEL.";
+        }
+    }
+
+    [LiveRoutingFact, Trait("Category", "AgentHarness"), Trait("Category", "LiveModel")]
+    public Task Live_A3_replace_the_withdrawn_reviewer() =>
+        RunPlanningConsultationAsync("withdrawn", TestModelEndpoint.FromEnvironment("CSWEET_ROUTING")!);
+
+    private static async Task RunPlanningConsultationAsync(string scenario, TestModelEndpoint? endpoint = null)
     {
         var f = new Fixture(adaptive: true);
         var runtime = f.Runtime;
@@ -50,6 +68,26 @@ public sealed partial class ProgressivePlanningTests
         });
         var roster = f.Roster with { Members = [f.Member with { DeclaredRoleKeys = ["game-technical-director"],
             RuntimeEligibility = "Eligible", IsAvailable = true, EffectiveCapabilities = ["work.execution.run"] }], TotalMemberCount = 1 };
+        const string denied = "Reviewer access withdrawn before the eligibility check.";
+        var withdrawn = scenario == "withdrawn";
+        // A second planner would sometimes change the original outline's owner
+        // before a consultation was requested. Keep the specialist independent.
+        var retired = roster.Members.Single() with { EmployeeId = Guid.NewGuid().ToString(), AgentInstallationId = Guid.NewGuid(),
+            DisplayName = "First reviewer", DeclaredRoleKeys = ["internal-controls-reviewer"] };
+        var refused = 0;
+        var routes = 0;
+        if (withdrawn) roster = roster with { Members = [roster.Members.Single() with {
+            SpecializationKeys = ["audit-records"] }, retired], TotalMemberCount = 2 };
+        async Task<object> RouteAsync(JsonElement request, CancellationToken token)
+        {
+            using var client = endpoint!.CreateChatClient();
+            var messages = request.GetProperty("messages").EnumerateArray().Select(m =>
+                new ChatMessage(new ChatRole(m.GetProperty("role").GetString()!), m.GetProperty("text").GetString())).ToList();
+            var reply = await client.GetResponseAsync(messages, new ChatOptions {
+                Instructions = request.TryGetProperty("instructions", out var guidance) ? guidance.GetString() : null,
+                Temperature = 0, MaxOutputTokens = 2048 }, token);
+            return new { text = reply.Text };
+        }
         var queue = new BrickstormDeliveryTests.PlanningCard(JsonSerializer.Deserialize<PersonalTodoItem>("{}")! with {
             Id = Guid.NewGuid(), BoardId = Guid.NewGuid(), OwnerOrganizationUserId = owner, Revision = 1,
             Status = "Ready", IsExecutable = true, CorrelationId = $"producer-planning:{project:N}:{cycle.PlanningFingerprint}",
@@ -102,6 +140,16 @@ public sealed partial class ProgressivePlanningTests
             .RegisterCapability<ReadAgentCoordinationRequest, AgentCoordinationSession>(CommunicationCapabilities.CoordinationRead,
                 (r, _) => Task.FromResult(sessions[r.SessionId]))
             .RegisterCapability<StartBoardCoordinationRequest, AgentCoordinationSession>(CommunicationCapabilities.CoordinationStartBoard, (r, _) => {
+                if (withdrawn && refused == 0)
+                {
+                    Assert.Equal(retired.EmployeeId, r.TargetOrganizationUserId.ToString());
+                    refused++;
+                    roster = roster with { Members = [retired with { IsAvailable = false, RuntimeEligibility = "Ineligible" },
+                        roster.Members.Single(m => m.EmployeeId == f.Person.OrganizationUserId.ToString())] };
+                    throw new PlatformCapabilityException(CommunicationCapabilities.CoordinationStartBoard,
+                        PlatformCapabilityErrorCode.Denied,denied,retryable:false);
+                }
+                if(withdrawn) Assert.Equal(f.Person.OrganizationUserId,r.TargetOrganizationUserId);
                 f.Starts.Add(r);
                 var a = r.Artifact!;
                 var sent = session with { Id = Guid.NewGuid(), Status = "Active", SourceKind = "Board",
@@ -113,8 +161,21 @@ public sealed partial class ProgressivePlanningTests
                 cards.Add(r);
                 return Task.FromResult(queue.Card with { Id = Guid.NewGuid(), WorkContext = r.WorkContext });
             })
-            .RegisterCapability<JsonElement, object>(PlatformCapabilities.LlmChatStream, (r, _) => {
+            .RegisterCapability<JsonElement, object>(PlatformCapabilities.LlmChatStream, (r, token) => {
                 var input = JsonSerializer.Deserialize<JsonElement>(r.GetProperty("messages")[1].GetProperty("text").GetString()!);
+                if (withdrawn && input.TryGetProperty("previousRejection",out var refusal))
+                {
+                    Assert.Empty(cards);
+                    Assert.Empty(f.Starts);
+                    Assert.Equal(routes==0 ? null : denied,refusal.GetString());
+                    var candidates=input.GetProperty("candidates").EnumerateArray().ToArray();
+                    if(routes>0) Assert.Single(candidates);
+                    var name = routes++ == 0 ? "First reviewer" : f.Member.DisplayName;
+                    if (endpoint != null) return RouteAsync(r, token);
+                    var selected=Array.FindIndex(candidates,c=>c.GetRawText().Contains(name));
+                    Assert.True(selected>=0,input.GetRawText());
+                    return Task.FromResult<object>(new { text=JsonSerializer.Serialize(new {candidate=selected,reason="Qualified to resolve the outstanding review."}) });
+                }
                 if (input.TryGetProperty("existingObligations", out var existing))
                     return Task.FromResult<object>(new { text = JsonSerializer.Serialize(new SpecialistAgent.OwnershipDraft(
                         [new("Playable loop", [0], [0]) { ExistingObligationIndex = existing.GetArrayLength() == 0 ? null : 0 }], [])) });
@@ -134,6 +195,8 @@ public sealed partial class ProgressivePlanningTests
                 };
                 if (scenario == "retained" || reviews > 1) Assert.Single(facts, x => x.Kind == "design");
                 var action = wait.Actions[0] with { EvidenceIndexes = indexes };
+                if (withdrawn) action=action with {Kind="consult",Capability="TechnicalDirector",
+                    Rationale="Ask the internal controls specialist which records to retain for compliance. An audit records specialist can advise if the primary reviewer is unavailable."};
                 if (scenario == "explicit")
                     action = action with { Kind = "refine", Rationale = reviews == 1 ? "Which evidence is missing?" : "What evidence do we need?" };
                 return Task.FromResult<object>(new { text = JsonSerializer.Serialize(wait with {
@@ -172,6 +235,16 @@ public sealed partial class ProgressivePlanningTests
             Assert.True(queue.Card.Wait != null, queue.Card.BlockReason);
         }
         await Deliver(delivery);
+        if(withdrawn)
+        {
+            await Deliver(delivery);
+            Assert.Equal(1,refused);
+            Assert.True(routes==2,$"Reviews={reviews}, routes={routes}, reason={queue.Card.Wait?.Reason}");
+            var accepted=Assert.Single(f.Starts);
+            Assert.Equal(f.Person.OrganizationUserId,accepted.TargetOrganizationUserId);
+            Assert.Equal(Assert.Single(sessions.Values,s=>s.Status=="Active").Id,Assert.Single(cards).WorkContext!.CoordinationSessionId);
+            return;
+        }
         Assert.Contains("story-2", queue.Card.Wait!.Reason);
         var consultations = scenario is "unrelated" or "explicit" ? 1 : 0;
         Assert.Equal(consultations, f.Starts.Count);

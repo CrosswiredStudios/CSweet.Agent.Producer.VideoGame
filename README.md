@@ -1,6 +1,6 @@
-# Producer 6.50.2
+# Producer 6.50.3
 
-[Version 6.50.2](releases/6.50.2.md) distinguishes related decisions from prerequisites when scheduling independently reviewed work.
+[Version 6.50.3](releases/6.50.3.md) keeps valid choices and correction counts when a planning review resumes.
 
 [Version 6.50.1](releases/6.50.1.md) reviews assignment coverage with SDK 5.84.0.
 
