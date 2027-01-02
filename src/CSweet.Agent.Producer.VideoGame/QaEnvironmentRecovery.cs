@@ -17,7 +17,8 @@ public sealed partial class SpecialistAgent
 
     private static EnvironmentReport? LaunchGap(WorkStageExecutionResponse stage)
     {
-        if (stage is not { StageKey: "quality", Status: "Blocked", StageType: "AgentExecution",
+        var measurement = stage.StageKey == ReviewVerification.Stage;
+        if (stage is not { StageKey: "quality" or ReviewVerification.Stage, Status: "Blocked", StageType: "AgentExecution",
                 PrincipalKind: "AgentInstallation", AgentInstallationId: not null, AssignmentRevision: > 0, AttemptCount: > 0,
                 LatestOutcome: { Disposition: WorkExecutionDispositions.Blocked, OutcomeCode: "blocked" } result } ||
             result.StageExecutionId != stage.Id || result.AttemptId == Guid.Empty ||
@@ -31,9 +32,9 @@ public sealed partial class SpecialistAgent
             if (report is not { Passed: false, Findings.Length: 0, Criteria.Length: > 0 } || report.SourceCommitSha != commit ||
                 !report.Criteria.Any(c => c is { Satisfied: false, Unverifiable: true }) ||
                 !report.Criteria.All(c => c is { Satisfied: true, Unverifiable: false, Criterion.Length: > 0 } ||
-                    c is { Satisfied: false, Unverifiable: true, Criterion: { } text } &&
-                    (DevelopmentCheck(text) || CheckoutCheck(text))) ||
-                !report.Criteria.Any(c => DevelopmentCheck(c.Criterion))) return null;
+                    c is { Satisfied: false, Unverifiable: true, Criterion: { Length: > 0 } text } &&
+                    (measurement || DevelopmentCheck(text) || CheckoutCheck(text))) ||
+                !measurement && !report.Criteria.Any(c => DevelopmentCheck(c.Criterion))) return null;
             return report;
         }
         catch (JsonException) { return null; }
@@ -62,6 +63,11 @@ public sealed partial class SpecialistAgent
             !Guid.TryParse(context.Identity?.EmployeeId, out var self) || board.ManagerOrganizationUserId != self) return false;
         var outcome = stage.LatestOutcome!;
         var commit = report.SourceCommitSha;
+        var measurement = stage.StageKey == ReviewVerification.Stage;
+        bool SameCandidate(WorkItemExecutionResponse current) => measurement
+            ? current.Stages.Any(s => s.Traversal == current.Traversal && s.StageKey == "technical-review" &&
+                s.Status == "Backoff" && s.AgentInstallationId != null && s.AgentInstallationId != stage.AgentInstallationId)
+            : SameIntegration(current, commit);
         bool Matches(DecisionRecord d)
         {
             if (d.WorkstreamId != project || d.TypeKey != "video-game.management-direction.v1" ||
@@ -87,17 +93,18 @@ public sealed partial class SpecialistAgent
             decision.Options.SingleOrDefault(o => o.Id == decision.SelectedOptionId) is not { } selected ||
             decision.Evidence.Where(e => e is { Kind: "artifact", TypeKey: "video-game.production-plan.v1",
                 Status: "Accepted", RevisionId: not null }).ToArray() is not [var brief] ||
-            board.IsArchived || board.TeamId is not Guid team || item.Status != "Blocked" || !SameIntegration(item, commit) ||
+            board.IsArchived || board.TeamId is not Guid team || execution.Status != "Active" ||
+            item.Status != "Blocked" || !SameCandidate(item) ||
             stage.AttemptCount >= stage.MaximumAttempts) return true;
 
         if (software != null)
             return await ReviewSoftwareReportAsync(board, execution, item, stage, decision, selected, brief, report, context, ct);
 
         var launches = outcome.Evidence.Where(e => e.Kind == "qa-development-launch").ToArray();
-        var finalReview = stage.AttemptCount > 1 || stage.AttemptCount + 1 == stage.MaximumAttempts || launches.Length != 0;
+        var finalReview = !measurement && (stage.AttemptCount > 1 || stage.AttemptCount + 1 == stage.MaximumAttempts || launches.Length != 0);
         if (finalReview && (launches is not [{ Name: LaunchSkill } receipt] ||
             !VerifiedLegacyLaunch(receipt.Value, commit, report))) return true;
-        var skill = finalReview ? CheckoutSkill : LaunchSkill;
+        var skill = finalReview || measurement ? CheckoutSkill : LaunchSkill;
 
         var document = await context.Platform.Artifacts.GetAsync(brief.ResourceId, ct);
         if (document.WorkstreamId != project || document.AcceptedRevisionId != brief.RevisionId ||
@@ -105,6 +112,8 @@ public sealed partial class SpecialistAgent
                 r.ContentSha256 == brief.Digest && DocumentEvidence.Verify(r.Content, r.ContentSha256))) return true;
         var ticket = await context.Platform.Work.ReadItemAsync(new(board.Id, item.WorkItemId), ct);
         if (ticket.SprintId != execution.SprintId || ticket.Planning is not { } planning ||
+            measurement && (ticket.Delivery?.DeliveryPlanId == null ||
+                planning.Verifications?.Any(v => v.Kind is WorkItemVerificationKinds.BrowserSmoke or WorkItemVerificationKinds.BrowserInteraction) != true) ||
             WorkItemVerifications.VerificationGap(planning) is not null ||
             planning.Verifications?.Any(v => v.RequiredSurfaces?.Contains("packaged-site") == true) == true ||
             planning.Constraints?.Contains("Browser verification requires separate compute.") == true ||
@@ -114,11 +123,12 @@ public sealed partial class SpecialistAgent
         var roster = await ReadManagerTeamAsync(team, context, ct, project);
         static bool Eligible(AgentTeammate m) => m is { IsAvailable: true, RuntimeEligibility: "Eligible", AgentInstallationId: not null };
         bool CanMeasure(AgentTeammate m) => Eligible(m) && m.AgentInstallationId == stage.AgentInstallationId &&
-            m.SpecializationKeys.Contains(skill);
+            m.SpecializationKeys.Contains(skill) && (!measurement || m.SpecializationKeys.Contains(ReviewVerification.VerifierSkill));
         if (roster?.Members.Where(CanMeasure).ToArray() is not [var worker]) return true;
         var checks = worker.RuntimeObservations.Where(c => c.Specialization == skill).ToArray();
         if (finalReview && checks is not ([] or [{ Available: true }])) return true;
-        var routeCheck = finalReview ? checks.SingleOrDefault() : null;
+        if (measurement && checks is not [{ Available: true }]) return true;
+        var routeCheck = finalReview || measurement ? checks.SingleOrDefault() : null;
         var peers = roster.Members.Where(m => m.AgentInstallationId != null && m.AgentInstallationId != stage.AgentInstallationId &&
             Guid.TryParse(m.EmployeeId, out var id) && id != self && id != supervisor).OrderBy(m => m.EmployeeId, StringComparer.Ordinal).ToArray();
         if (peers.Length == 0) return true;
@@ -146,10 +156,10 @@ public sealed partial class SpecialistAgent
             return true;
         var investigationKey = retry.Key(AgentOperatingStateKey.Create("qa-review", new { inquiry, routeCheck }));
         var session = await OpenInvestigationAsync(investigationKey, basis, id, project, board, item, commit,
-            decision, brief, outcome, finalReview ? planning : null, routeCheck, retry, context, ct);
+            decision, brief, outcome, finalReview || measurement ? planning : null, routeCheck, retry, context, ct);
         if (session.RequiresRuntimeCheck && routeCheck is null) return true;
         Task<WorkContributionEvidence?> AdviceAsync() => ReadInvestigationAsync(session, investigationKey, basis, self, owner, project, board, context, ct);
-        if (finalReview) await ResumeLegacyTrackingAsync(board, item, decision, self, context, ct);
+        if (finalReview || measurement) await ResumeLegacyTrackingAsync(board, item, decision, self, context, ct);
         if (await AdviceAsync() is not { } advice || advice.Request.Retry != retry ||
             !WorkRetryTarget.SupportsRetry(advice.Answer)) return true;
         var authority = decision;
@@ -168,8 +178,9 @@ public sealed partial class SpecialistAgent
             // Re-evaluate assessments made with the legacy launch capability, retaining the investigation and decision.
             assessmentKey = AgentOperatingStateKey.Create("qa-confirmed-scope", new { investigationKey, confirmed.Id, confirmed.Revision, skill, capability = CheckoutCapability, probed = routeCheck is not null });
         }
-        var assessment = await AssessRetestAsync(assessmentKey, advice, authorization, finalReview ? CheckoutCapability : Capability,
-            commit, outcome, model, context, ct);
+        var capability = measurement ? MeasurementCapability + " " + DescribeRoute(routeCheck) : finalReview ? CheckoutCapability : Capability;
+        var assessment = await AssessRetestAsync(assessmentKey, advice, authorization, capability,
+            commit, outcome, model, context, ct, measurement);
         if (assessment.Action != "retry") return true;
         var latest = await DecisionContinuations.ReadCurrentAsync(context.Platform, decision.Id, project, ct);
         if (finalReview)
@@ -183,22 +194,27 @@ public sealed partial class SpecialistAgent
         if (latest?.Id != decision.Id || latest.Revision != decision.Revision || latest.Status != DecisionStatuses.Decided ||
             (await AdviceAsync())?.Digest != advice.Digest ||
             (await ReadManagerTeamAsync(team, context, ct, project))?.Members.Where(CanMeasure).ToArray() is not [var freshWorker] ||
-            (finalReview && !freshWorker.RuntimeObservations.Where(c => c.Specialization == skill).SequenceEqual(checks)) ||
+            ((finalReview || measurement) && !freshWorker.RuntimeObservations.Where(c => c.Specialization == skill).SequenceEqual(checks)) ||
             (await context.Platform.Work.ReadItemAsync(new(board.Id, item.WorkItemId), ct)).PlanningRevision != ticket.PlanningRevision) return true;
         var fresh = await context.Platform.Work.ReadOrchestrationAsync(new(board.Id, SprintExecutionId: execution.Id), ct);
         var blocked = fresh?.Items.SingleOrDefault(i => i.WorkItemId == item.WorkItemId);
         var current = blocked?.Stages.SingleOrDefault(s => s.Id == stage.Id && s.StageKey == blocked.CurrentStageKey && s.Traversal == blocked.Traversal);
-        if (fresh?.Status != "Active" || fresh.Id != execution.Id || blocked?.Status != "Blocked" || !SameIntegration(blocked, commit) ||
+        if (fresh?.Status != "Active" || fresh.Id != execution.Id || blocked?.Status != "Blocked" || !SameCandidate(blocked) ||
             current?.Status != "Blocked" || current.AssignmentRevision != stage.AssignmentRevision ||
             current.AgentInstallationId != stage.AgentInstallationId || current.LatestOutcome?.AttemptId != outcome.AttemptId ||
             current.AttemptCount != stage.AttemptCount || current.MaximumAttempts != stage.MaximumAttempts ||
             current.AttemptCount >= current.MaximumAttempts) return true;
         await context.Platform.Work.RetryBlockedStageAsync(new(board.Id, execution.Id, stage.Id, investigationKey,
             $"Independent QA retest of {commit} under decision {authority.Id:D}, tooling review {session.Id:D}. " +
-            $"Keep all original criteria. Require Chromium on the development URL. {assessment.Reason}")
+            (measurement ? "Measure the original review request on the unchanged source. " :
+                "Keep all original criteria. Require Chromium on the development URL. ") + assessment.Reason)
             { ExpectedAssignmentRevision = stage.AssignmentRevision }, ct);
         return true;
     }
+
+    private const string MeasurementCapability = "The assigned verifier can measure the pre-integration source for the original reviewer. " +
+        "The worker's browser preflight establishes connectivity alone. Require the original observation on the exact publication. " +
+        "This cannot authorize integration, a verdict, new permissions or changes to the source.";
 
     private const string Capability = "The assigned QA installation now advertises a fixed clean Vite launch check. It restores the locked candidate, " +
             "builds dist, verifies preview, then opens the actual npm run dev loopback URL in Chromium, checking the Vite client, " +
@@ -236,8 +252,11 @@ public sealed partial class SpecialistAgent
         WorkItemPlanningSpecification? scope, RuntimeObservation? routeCheck, WorkRetryTarget retry, AgentRuntimeContext context, CancellationToken ct) =>
         DurableWorkHandoff.GetOrCreateAsync(key, "work.qa-investigation.v1", async () =>
         {
-            var question = $"Investigate {item.ItemIdentifier} on integrated commit {commit}. Direction: {ClipReview(decision.Rationale, 1800)}\n" +
-                (scope is null ? $"{ClipReview(outcome.Summary, 1800)}\n{Capability}\n{ClipReview(ReviewEvidence(item, outcome), 4800)}\n" :
+            var measurement = item.CurrentStageKey == ReviewVerification.Stage;
+            var question = $"Investigate {item.ItemIdentifier} on {(measurement ? "pre-integration source" : "integrated commit")} {commit}. Direction: {ClipReview(decision.Rationale, 1800)}\n" +
+                (measurement ? $"{MeasurementCapability}\n{DescribeRoute(routeCheck)}\n{ClipReview(outcome.Summary,1800)}\n" +
+                    $"Current criteria: {JsonSerializer.Serialize(scope!.AcceptanceCriteria)}\n" :
+                 scope is null ? $"{ClipReview(outcome.Summary, 1800)}\n{Capability}\n{ClipReview(ReviewEvidence(item, outcome), 4800)}\n" :
                     $"Current ticket scope: {JsonSerializer.Serialize(new { scope.Requirements, scope.AcceptanceCriteria })}\n" +
                     $"{DescribeRoute(routeCheck)}\n" +
                     $"Previous report (the author's interpretation): {ClipReview(outcome.Summary, 1500)}\n" +
@@ -277,15 +296,15 @@ public sealed partial class SpecialistAgent
     }
 
     private static async Task<RetestAssessment> AssessRetestAsync(string key, WorkContributionEvidence advice, object direction, string capability,
-        string commit, WorkExecutionOutcomeV1 outcome, AgentLlmSelection model, AgentRuntimeContext context, CancellationToken ct)
+        string commit, WorkExecutionOutcomeV1 outcome, AgentLlmSelection model, AgentRuntimeContext context, CancellationToken ct, bool measurement)
     {
         var assessmentKey = AgentOperatingStateKey.Create("qa-retest-assessment", new { key, advice.Digest });
         return await DurableWorkHandoff.GetOrCreateAsync(assessmentKey, "work.qa-retest-assessment.v1", async () =>
         {
             using var client = context.CreateChatClient(model);
             return await AgentModelJson.ReadAsync(client, [
-                new(ChatRole.System, """
-                    Decide if the requested investigation supports starting an independent retest of this exact integrated commit now.
+                new(ChatRole.System, $$"""
+                    Decide if the requested investigation supports starting an independent retest of this exact {{(measurement ? "pre-integration source" : "integrated commit")}} now.
                     Return JSON {"action":"retry" or "hold","reason":"a short evidence-based explanation"}.
                     Retry only if the selected direction permits the specialist-recommended action on this target and the available
                     check addresses the tooling gap. A new scope confirmation resolves a prior
