@@ -310,6 +310,18 @@ public sealed partial class SpecialistAgent
     private async Task FollowStoppedWorkDecisionAsync(Guid boardId, Guid executionId, Guid itemId, WorkStageExecutionResponse stage,
         DecisionRecord decision, string scope, JsonElement facts, AgentRuntimeContext context, AgentLlmSelection model, CancellationToken ct)
     {
+        // A consultation belongs to a leased assignment. Never issue a second work path through
+        // generic decision tools, even if an older package already cached a follow-through report.
+        if (stage.StageKey == "specialist-execution" &&
+            stage.LatestOutcome is { Disposition: WorkExecutionDispositions.Blocked, Output.ValueKind: JsonValueKind.Object } consultation &&
+            consultation.Diagnostics?.Contains(WorkExecutionDiagnostics.DecisionRequired) == true &&
+            consultation.Output.TryGetProperty("questionId", out var question) &&
+            question.ValueKind == JsonValueKind.String && question.TryGetGuid(out var id) && id != Guid.Empty)
+        {
+            await FollowConsultationAsync(boardId, executionId, itemId, stage, consultation, id, decision, context, model, ct);
+            return;
+        }
+
         if (stage.LatestOutcome is { Disposition: WorkExecutionDispositions.Blocked } stopped &&
             stopped.Diagnostics?.Contains(WorkExecutionDiagnostics.DecisionRequired) == true &&
             await HandleRestoreDecisionAsync(boardId, itemId, stage, decision, context, model, ct)) return;
