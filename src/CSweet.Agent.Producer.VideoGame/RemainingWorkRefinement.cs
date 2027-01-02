@@ -82,47 +82,50 @@ public sealed partial class SpecialistAgent
                     CoverageHoldKey(key,card.Id,card.Revision)) { ReconcileOnly = true },ct);
             return true;
         }
-        var completedReview = todos.FirstOrDefault(t => t.CorrelationId == returned);
-        if (completedReview != null && (completedReview.Status != PersonalTodoStatuses.Blocked ||
-            completedReview.ArchivedAt != null || completedReview.WorkContext?.SourceFingerprint != correction.Id.ToString("D") ||
-            completedReview.WorkContext.BoardId != correction.BoardId || completedReview.WorkContext.WorkstreamId != project ||
-            completedReview.WorkContext.TeamId != cycle.TeamId)) return true;
-        if (completedReview == null && !todos.Any(t => t.ArchivedAt == null && t.CorrelationId == original && t.Status == PersonalTodoStatuses.Blocked &&
-            t.WorkContext?.WorkstreamId == project && t.WorkContext.BoardId == correction.BoardId &&
-            t.WorkContext.TeamId == cycle.TeamId && t.WorkContext.SourceFingerprint == correction.Id.ToString("D") &&
-            (t.BlockReason?.Contains("exceptionType=AgentModelJsonException", StringComparison.Ordinal) == true ||
-             t.BlockReason?.StartsWith("The retained refinement needs reconciliation with its owner: ", StringComparison.Ordinal) == true))) return false;
+        var linked = todos.Where(t => t.CorrelationId == original || t.CorrelationId == returned).ToArray();
+        if (linked.Length == 0) return false;
+        if (linked.GroupBy(t => t.CorrelationId).Any(group => group.Count() != 1) ||
+            linked.Any(t => t.OwnerOrganizationUserId != manager || t.ArchivedAt != null ||
+                t.WorkContext?.SourceFingerprint != correction.Id.ToString("D") ||
+                t.WorkContext.BoardId != correction.BoardId || t.WorkContext.WorkstreamId != project ||
+                t.WorkContext.TeamId != cycle.TeamId || t.Status == PersonalTodoStatuses.Cancelled)) return true;
+        var completedReview = linked.SingleOrDefault(t => t.CorrelationId == returned);
+        var stopped = completedReview ?? linked.Single();
+        if (stopped.Status != PersonalTodoStatuses.Blocked) return completedReview != null;
         var session = await context.Platform.Communication.ReadCoordinationAsync(intent.SessionId, ct);
         if (session.Id != intent.SessionId || session.Status != "Completed" || session.BoardSource?.BoardId != correction.BoardId ||
             session.Initiator.OrganizationUserId != manager ||
             session.Turns.Where(t => t.SpeakerOrganizationUserId == session.Target.OrganizationUserId).MaxBy(t => t.Ordinal)
                 is not { Disposition: "Completed", Artifact: { Type: ScopedWorkRefinement.AnswerType, IsFinalPage: true } answer } ||
-            answer.Key != key) return false;
-        // Only a retained negative judgment from this board authorizes a revision.
-        // A stopped or manually held card alone is never a recovery signal.
-        var stopped = completedReview ?? todos.FirstOrDefault(t => t.CorrelationId == original && t.Status == PersonalTodoStatuses.Blocked);
-        if (stopped?.BlockReason?.StartsWith("The retained refinement needs reconciliation with its owner: ", StringComparison.Ordinal) == true)
+            answer.Key != key || string.IsNullOrWhiteSpace(answer.Digest)) return true;
+        var current = await context.Platform.Work.ReadBoardAsync(correction.BoardId, ct);
+        if (current.Board.Id != correction.BoardId || current.Board.WorkstreamId != project ||
+            current.Board.IsArchived || current.Board.ManagerOrganizationUserId != manager ||
+            current.Board.TeamId != cycle.TeamId) return true;
+        // Older runtimes recorded a structured failure tag but no review.
+        // A fresh review may be queued once. Never reopen the failed operation.
+        if (completedReview == null &&
+            stopped.BlockReason?.Contains("exceptionType=AgentModelJsonException", StringComparison.Ordinal) == true)
         {
-            var board = await context.Platform.Work.ReadBoardAsync(correction.BoardId, ct);
-            var verdict = await context.Platform.ReadOperatingStateAsync<WorkRefinementJudgment>(
-                JudgmentKey(key, answer.Digest, board.Items), ct);
-            if (verdict?.Payload is { WithinApprovedScope: false } rejection && stopped.ArchivedAt == null &&
-                stopped.OwnerOrganizationUserId == manager && board.Board.ManagerOrganizationUserId == manager &&
-                stopped.BlockReason == "The retained refinement needs reconciliation with its owner: " + rejection.Reason)
-            {
-                foreach (var card in todos.Where(t => (t.CorrelationId == original || t.CorrelationId == returned) &&
-                    t.ArchivedAt == null && t.OwnerOrganizationUserId == manager && t.WorkContext == stopped.WorkContext &&
-                    t.Status == PersonalTodoStatuses.Blocked && t.BlockReason == stopped.BlockReason))
-                    await context.Platform.PersonalTodo.RequeueAsync(new(card.Id, card.Revision,
-                        BoundedMutationKey($"refinement-review:{card.Id:N}:{answer.Digest}")) { ReconcileOnly = true }, ct);
-                return true;
-            }
+            await EnsureCommitmentAsync(returned, "Review the returned correction plan",
+                "Check the new proposal against current findings and approved work before scheduling any additions.",
+                WorkPriorities.High, stopped.WorkContext!, context, ct);
             return true;
         }
-        await EnsureCommitmentAsync(returned, "Review the returned correction plan",
-            "Check the new proposal against current findings and approved work before scheduling any additions.",
-            WorkPriorities.High, new(WorkstreamId: project, TeamId: cycle.TeamId, BoardId: correction.BoardId,
-                SourceFingerprint: correction.Id.ToString("D")), context, ct);
+        var judgment = JudgmentKey(key, answer.Digest, current.Items);
+        var verdict = await context.Platform.ReadOperatingStateAsync<WorkRefinementJudgment>(judgment, ct);
+        if (verdict?.Payload is not { WithinApprovedScope: false }) return true;
+        // Bind the old negative judgment to these exact card revisions once.
+        // A subsequent stop (including manual intervention) cannot reuse it.
+        var marker = AgentOperatingStateKey.Create("returned-review:v1", new { judgment, manager, intent.SessionId });
+        var ready = await DurableWorkHandoff.GetOrCreateAsync(marker, "work.returned-review.v1",
+            () => Task.FromResult(linked.Where(t => t.Status == PersonalTodoStatuses.Blocked &&
+                    t.WorkContext == stopped.WorkContext).ToDictionary(t => t.Id, t => t.Revision)), context, ct);
+        // Release the return last so a crash between writes still leaves a blocked return to reconcile.
+        foreach (var card in linked.Where(t => t.Status == PersonalTodoStatuses.Blocked &&
+            ready.TryGetValue(t.Id, out var revision) && revision == t.Revision).OrderBy(t => t.Id == stopped.Id))
+            await context.Platform.PersonalTodo.RequeueAsync(new(card.Id, card.Revision,
+                BoundedMutationKey($"refinement-review:{card.Id:N}:{answer.Digest}")) { ReconcileOnly = true }, ct);
         return true;
     }
 

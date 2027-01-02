@@ -140,10 +140,12 @@ public sealed partial class SpecialistAgent
                     "Tracking the build reviewer's records and the independent check on the retained candidate.");
             return null;
         }
-        if (stage.StageKey != "quality" || old.Evidence?.Any(e => e.Kind == "qa-development-launch" &&
-            e.Name is LaunchSkill or CheckoutSkill) != true) return null;
+        var measurement = stage.StageKey == ReviewVerification.Stage &&
+            LaunchGap(stage with { LatestOutcome = old, Status = "Blocked" }) != null;
+        if (!measurement && (stage.StageKey != "quality" || old.Evidence?.Any(e => e.Kind == "qa-development-launch" &&
+            e.Name is LaunchSkill or CheckoutSkill) != true)) return null;
         var software = SoftwareGap(stage with { LatestOutcome = old, Status = "Blocked" }) != null;
-        if (!software && old.Evidence?.Any(e => e.Kind == "qa-development-launch" && e.Name == LaunchSkill) != true)
+        if (!measurement && !software && old.Evidence?.Any(e => e.Kind == "qa-development-launch" && e.Name == LaunchSkill) != true)
             return null;
         if (stage.Status != "Blocked" || stage.LatestOutcome?.AttemptId != old.AttemptId)
             return PersonalTodoResult.Completed("The original QA stop has advanced. The board retains the independent verification outcome.");

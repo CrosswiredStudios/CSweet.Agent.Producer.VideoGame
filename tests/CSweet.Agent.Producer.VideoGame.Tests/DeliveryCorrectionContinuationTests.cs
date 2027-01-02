@@ -69,6 +69,9 @@ public sealed class DeliveryCorrectionContinuationTests
                     new(ScopedWorkRefinement.AnswerType,"1.0",key,1,true,JsonSerializer.SerializeToElement(new {}),"proposal"))])
                     { BoardSource=new(board) };
         var runtime=new AgentTestRuntime()
+            .RegisterCapability<WorkBoardReference,WorkBoardDetail>(WorkItemCapabilities.Read,(_,_)=>Task.FromResult(
+                new WorkBoardDetail(new(board,"Project","",false,false,1,[]) {
+                    WorkstreamId=project, TeamId=team, ManagerOrganizationUserId=manager },[],[])))
             .RegisterCapability<AgentOperatingStateReadRequest,AgentOperatingStateReadResponse>(PlatformCapabilities.AgentOperatingStateRead,(r,_)=>{
                 object? value = r.StateKey == key ? intent : r.StateKey == ProjectStateKeys.Portfolio("producer") ? state : null;
                 return Task.FromResult(new AgentOperatingStateReadResponse(value == null ? null :

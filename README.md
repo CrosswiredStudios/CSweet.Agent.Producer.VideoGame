@@ -1,4 +1,6 @@
-# Producer 6.50.3
+# Producer 6.50.4
+
+[Version 6.50.4](releases/6.50.4.md) reconciles returned drafts against the current review and board.
 
 [Version 6.50.3](releases/6.50.3.md) keeps valid choices and correction counts when a planning review resumes.
 
