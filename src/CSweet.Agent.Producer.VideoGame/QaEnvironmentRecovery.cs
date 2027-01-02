@@ -15,7 +15,7 @@ public sealed partial class SpecialistAgent
     private sealed record InvestigationRoute(string Action, int? Owner);
     private sealed record RetestAssessment(string Action, string Reason);
 
-    private static EnvironmentReport? LaunchGap(WorkStageExecutionResponse stage)
+    private static EnvironmentReport? LaunchGap(WorkStageExecutionResponse stage, bool allowInteraction = false)
     {
         var measurement = stage.StageKey == ReviewVerification.Stage;
         if (stage is not { StageKey: "quality" or ReviewVerification.Stage, Status: "Blocked", StageType: "AgentExecution",
@@ -33,8 +33,8 @@ public sealed partial class SpecialistAgent
                 !report.Criteria.Any(c => c is { Satisfied: false, Unverifiable: true }) ||
                 !report.Criteria.All(c => c is { Satisfied: true, Unverifiable: false, Criterion.Length: > 0 } ||
                     c is { Satisfied: false, Unverifiable: true, Criterion: { Length: > 0 } text } &&
-                    (measurement || DevelopmentCheck(text) || CheckoutCheck(text))) ||
-                !measurement && !report.Criteria.Any(c => DevelopmentCheck(c.Criterion))) return null;
+                    (allowInteraction || measurement || DevelopmentCheck(text) || CheckoutCheck(text))) ||
+                !allowInteraction && !measurement && !report.Criteria.Any(c => DevelopmentCheck(c.Criterion))) return null;
             return report;
         }
         catch (JsonException) { return null; }
@@ -59,8 +59,12 @@ public sealed partial class SpecialistAgent
     {
         if (await RecoverRetainedCorrectionAsync(board, execution, item, stage, context, ct, wake)) return true;
         var software = SoftwareGap(stage);
-        if ((software ?? LaunchGap(stage)) is not { } report || board.WorkstreamId is not Guid project ||
+        var launch = software ?? LaunchGap(stage);
+        if ((launch ?? LaunchGap(stage, allowInteraction: true)) is not { } report || board.WorkstreamId is not Guid project ||
             !Guid.TryParse(context.Identity?.EmployeeId, out var self) || board.ManagerOrganizationUserId != self) return false;
+        var interaction = launch is null;
+        var interactionTicket = interaction ? await context.Platform.Work.ReadItemAsync(new(board.Id, item.WorkItemId), ct) : null;
+        if (interaction && !InteractionGap(interactionTicket?.Planning, report)) return false;
         var outcome = stage.LatestOutcome!;
         var commit = report.SourceCommitSha;
         var measurement = stage.StageKey == ReviewVerification.Stage;
@@ -101,16 +105,18 @@ public sealed partial class SpecialistAgent
             return await ReviewSoftwareReportAsync(board, execution, item, stage, decision, selected, brief, report, context, ct);
 
         var launches = outcome.Evidence.Where(e => e.Kind == "qa-development-launch").ToArray();
-        var finalReview = !measurement && (stage.AttemptCount > 1 || stage.AttemptCount + 1 == stage.MaximumAttempts || launches.Length != 0);
+        var interactionFacts = interaction ? InteractionFacts(outcome, commit) : null;
+        if (interaction && (interactionFacts is null || stage.AttemptCount != 1 || launches.Length != 0)) return true;
+        var finalReview = !interaction && !measurement && (stage.AttemptCount > 1 || stage.AttemptCount + 1 == stage.MaximumAttempts || launches.Length != 0);
         if (finalReview && (launches is not [{ Name: LaunchSkill } receipt] ||
             !VerifiedLegacyLaunch(receipt.Value, commit, report))) return true;
-        var skill = finalReview || measurement ? CheckoutSkill : LaunchSkill;
+        var skill = interaction ? InteractionSkill : finalReview || measurement ? CheckoutSkill : LaunchSkill;
 
         var document = await context.Platform.Artifacts.GetAsync(brief.ResourceId, ct);
         if (document.WorkstreamId != project || document.AcceptedRevisionId != brief.RevisionId ||
             !document.Revisions.Any(r => r.Id == brief.RevisionId && r.Status == "Accepted" &&
                 r.ContentSha256 == brief.Digest && DocumentEvidence.Verify(r.Content, r.ContentSha256))) return true;
-        var ticket = await context.Platform.Work.ReadItemAsync(new(board.Id, item.WorkItemId), ct);
+        var ticket = interactionTicket ?? await context.Platform.Work.ReadItemAsync(new(board.Id, item.WorkItemId), ct);
         if (ticket.SprintId != execution.SprintId || ticket.Planning is not { } planning ||
             measurement && (ticket.Delivery?.DeliveryPlanId == null ||
                 planning.Verifications?.Any(v => v.Kind is WorkItemVerificationKinds.BrowserSmoke or WorkItemVerificationKinds.BrowserInteraction) != true) ||
@@ -156,12 +162,13 @@ public sealed partial class SpecialistAgent
             return true;
         var investigationKey = retry.Key(AgentOperatingStateKey.Create("qa-review", new { inquiry, routeCheck }));
         var session = await OpenInvestigationAsync(investigationKey, basis, id, project, board, item, commit,
-            decision, brief, outcome, finalReview || measurement ? planning : null, routeCheck, retry, context, ct);
+            decision, brief, outcome, finalReview || measurement || interaction ? planning : null, routeCheck, retry, context, ct, interactionFacts);
         if (session.RequiresRuntimeCheck && routeCheck is null) return true;
         Task<WorkContributionEvidence?> AdviceAsync() => ReadInvestigationAsync(session, investigationKey, basis, self, owner, project, board, context, ct);
         if (finalReview || measurement) await ResumeLegacyTrackingAsync(board, item, decision, self, context, ct);
         if (await AdviceAsync() is not { } advice || advice.Request.Retry != retry ||
             !WorkRetryTarget.SupportsRetry(advice.Answer)) return true;
+        if (interactionFacts is { HasAllowance: false }) return true;
         var authority = decision;
         var assessmentKey = investigationKey;
         object authorization = direction;
@@ -178,7 +185,8 @@ public sealed partial class SpecialistAgent
             // Re-evaluate assessments made with the legacy launch capability, retaining the investigation and decision.
             assessmentKey = AgentOperatingStateKey.Create("qa-confirmed-scope", new { investigationKey, confirmed.Id, confirmed.Revision, skill, capability = CheckoutCapability, probed = routeCheck is not null });
         }
-        var capability = measurement ? MeasurementCapability + " " + DescribeRoute(routeCheck) : finalReview ? CheckoutCapability : Capability;
+        var capability = interactionFacts?.Description ??
+            (measurement ? MeasurementCapability + " " + DescribeRoute(routeCheck) : finalReview ? CheckoutCapability : Capability);
         var assessment = await AssessRetestAsync(assessmentKey, advice, authorization, capability,
             commit, outcome, model, context, ct, measurement);
         if (assessment.Action != "retry") return true;
@@ -206,7 +214,8 @@ public sealed partial class SpecialistAgent
             current.AttemptCount >= current.MaximumAttempts) return true;
         await context.Platform.Work.RetryBlockedStageAsync(new(board.Id, execution.Id, stage.Id, investigationKey,
             $"Independent QA retest of {commit} under decision {authority.Id:D}, tooling review {session.Id:D}. " +
-            (measurement ? "Measure the original review request on the unchanged source. " :
+            (interaction ? "Measure the complete journey using the retained allowance only. " :
+             measurement ? "Measure the original review request on the unchanged source. " :
                 "Keep all original criteria. Require Chromium on the development URL. ") + assessment.Reason)
             { ExpectedAssignmentRevision = stage.AssignmentRevision }, ct);
         return true;
@@ -249,12 +258,15 @@ public sealed partial class SpecialistAgent
 
     private static Task<ReviewSession> OpenInvestigationAsync(string key, string basis, Guid id, Guid project, WorkBoardSummary board,
         WorkItemExecutionResponse item, string commit, DecisionRecord decision, EvidenceReference brief, WorkExecutionOutcomeV1 outcome,
-        WorkItemPlanningSpecification? scope, RuntimeObservation? routeCheck, WorkRetryTarget retry, AgentRuntimeContext context, CancellationToken ct) =>
+        WorkItemPlanningSpecification? scope, RuntimeObservation? routeCheck, WorkRetryTarget retry, AgentRuntimeContext context, CancellationToken ct,
+        InteractionReadiness? interaction = null) =>
         DurableWorkHandoff.GetOrCreateAsync(key, "work.qa-investigation.v1", async () =>
         {
             var measurement = item.CurrentStageKey == ReviewVerification.Stage;
             var question = $"Investigate {item.ItemIdentifier} on {(measurement ? "pre-integration source" : "integrated commit")} {commit}. Direction: {ClipReview(decision.Rationale, 1800)}\n" +
-                (measurement ? $"{MeasurementCapability}\n{DescribeRoute(routeCheck)}\n{ClipReview(outcome.Summary,1800)}\n" +
+                (interaction is not null ? $"{interaction.Description}\n{ClipReview(outcome.Summary,1800)}\n" +
+                    $"Current criteria: {JsonSerializer.Serialize(scope!.AcceptanceCriteria)}\n" :
+                 measurement ? $"{MeasurementCapability}\n{DescribeRoute(routeCheck)}\n{ClipReview(outcome.Summary,1800)}\n" +
                     $"Current criteria: {JsonSerializer.Serialize(scope!.AcceptanceCriteria)}\n" :
                  scope is null ? $"{ClipReview(outcome.Summary, 1800)}\n{Capability}\n{ClipReview(ReviewEvidence(item, outcome), 4800)}\n" :
                     $"Current ticket scope: {JsonSerializer.Serialize(new { scope.Requirements, scope.AcceptanceCriteria })}\n" +
@@ -271,7 +283,9 @@ public sealed partial class SpecialistAgent
             var request = new WorkContributionRequest(project, board.Id, basis, question,
                 [new(brief.ResourceId, brief.RevisionId!.Value, brief.Digest!)]) {
                     Retry = retry,
-                    ProposedAction = $"Run one independent QA retest on {commit} with the assigned checkout runner to address the prior tooling gap. Keep all current ticket criteria."
+                    ProposedAction = interaction is null
+                        ? $"Run one independent QA retest on {commit} with the assigned checkout runner to address the prior tooling gap. Keep all current ticket criteria."
+                        : $"Retest {commit} independently on the same QA assignment within its existing browser allowance. Keep every criterion."
                 };
             var artifact = CollaborationActions.WithDocuments(new(WorkContributions.RequestType, "1.0", key, 1, true,
                 JsonSerializer.SerializeToElement(request)), [new(brief.ResourceId, brief.RevisionId.Value, brief.Digest!)]);

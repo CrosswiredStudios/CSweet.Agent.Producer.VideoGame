@@ -1,4 +1,6 @@
-# Producer 6.50.6
+# Producer 6.50.7
+
+[Version 6.50.7](releases/6.50.7.md) keeps blocked browser checks on their assigned QA stage.
 
 [Version 6.50.6](releases/6.50.6.md) resumes the reviewed correction if publication loses a receipt.
 
