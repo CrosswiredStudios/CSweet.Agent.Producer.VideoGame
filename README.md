@@ -1,6 +1,6 @@
-# Producer 6.50.5
+# Producer 6.50.6
 
-[Version 6.50.5](releases/6.50.5.md) returns authorized consultation repairs to the original assignment.
+[Version 6.50.6](releases/6.50.6.md) resumes the reviewed correction if publication loses a receipt.
 
 [Version 6.50.4](releases/6.50.4.md) reconciles returned drafts against the current review and board.
 

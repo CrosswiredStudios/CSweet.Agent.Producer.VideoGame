@@ -338,6 +338,24 @@ public sealed partial class SpecialistAgent
             if (answer is not { Disposition: "Completed", Artifact: { Type: ScopedWorkRefinement.AnswerType, IsFinalPage: true } artifact } || artifact.Key != intent.Key)
                 return PersonalTodoResult.Blocked("The retained refinement has no complete proposal from its expected contributor.");
             var inputRequest = intent.Request;
+            // A commissioned revision supersedes this draft. Its first committed item can
+            // change the board fingerprint used by the old rejection. Follow the durable
+            // revision link before reviewing anything against that changed inventory.
+            var nextKey = AgentOperatingStateKey.Create("refinement-revision:v1", new { key, artifact.Digest, attempt });
+            if (attempt < RefinementRecovery.RevisionLimit && findings is { Count: > 0 } &&
+                (await context.Platform.ReadOperatingStateAsync<MissingWorkIntent>(nextKey, ct))?.Payload is { } revision)
+            {
+                var request = revision.Request;
+                if (revision.Key != nextKey || request.WorkstreamId != cycle.WorkstreamId ||
+                    request.BoardId != cycle.BoardId || request.Source != inputRequest.Source ||
+                    request.ReviewOwnerId != current.Initiator.OrganizationUserId ||
+                    request.FindingIds == null || !request.FindingIds.Order().SequenceEqual(findings.Select(f => f.Id).Order()) ||
+                    correctionCurrent == null || !await correctionCurrent())
+                    return PersonalTodoResult.Blocked("The correction changed. Reconcile the retained revision with its current owner.");
+                intent = revision;
+                key = nextKey;
+                continue;
+            }
             var draft = await ScopedWorkRefinement.ReadDraftAsync(artifact, inputRequest, context.Platform.Artifacts, ct);
             if (correctionCurrent != null && draft.Register == null && !draft.Items.Any(i => inputRequest.Kinds.Any(k => k.Kind == i.Kind && k.Executable)))
                 return PersonalTodoResult.Blocked("The corrective proposal needs an executable assignment before publication.");
@@ -499,7 +517,6 @@ public sealed partial class SpecialistAgent
                     return PersonalTodoResult.Blocked("The planning team needs to agree on which work can safely start. Completed work is preserved. See the plan review for details.");
                 if (correctionCurrent == null || !await correctionCurrent())
                     return PersonalTodoResult.Blocked("The review changed. The current owner needs to confirm which work is still needed.");
-                var nextKey = AgentOperatingStateKey.Create("refinement-revision:v1", new { key, artifact.Digest, attempt });
                 intent = await DurableWorkHandoff.GetOrCreateAsync(nextKey, "work.refinement-intent.v1", async () =>
                 {
                     var review = new RefinementReview(draft, judgment.Reason, findings) {
